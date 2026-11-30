@@ -1,8 +1,11 @@
 {
     "cSpell.words": [
         "codz",
+        "cuda",
+        "cupy",
         "htmlcov",
         "nosetests",
+        "proba",
         "pytest",
         "scipy",
         "tqdm",
