@@ -1,0 +1,12 @@
+[project]
+name = "ucsd-cse-158a-258a-assignment-2"
+version = "0.1.0"
+description = "Assignment 2 for CSE 158A/258A at UCSD"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "implicit>=0.7.3",
+    "scipy>=1.18.1",
+    "surprise>=0.1",
+    "tqdm>=4.64.1",
+]
