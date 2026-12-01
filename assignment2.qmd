@@ -1,8 +1,7 @@
 ---
 title: "Steam Games Reviews' Classifications and Predictions"
 jupyter: python3
-author: "Brian Kwong, Chau Nguyen, Christian Fausto, Doanh Nguyen"
-date: today
+author: ""
 format: 
   html:
     theme: Minty
@@ -628,7 +627,7 @@ votes
 if USER_ITEMS_FILE.exists():
     wanted = set(zip(df.user_id, df.item_id))
     wanted_users = set(df.user_id)
-    play = {}
+    play, play_2w, library_size = {}, {}, {}
     uid_re = re.compile(r"^\{'user_id': '([^']*)'")
 
     def is_reviewer(line):
@@ -638,12 +637,18 @@ if USER_ITEMS_FILE.exists():
     for u in parse_lines(USER_ITEMS_FILE, keep_line=is_reviewer):
         if u["user_id"] not in wanted_users:
             continue
+        library_size[u["user_id"]] = u.get("items_count", len(u.get("items", [])))
         for it in u.get("items", []):
             key = (u["user_id"], str(it["item_id"]))
             if key in wanted:
                 play[key] = it.get("playtime_forever", 0)
-    df["playtime_min"] = [play.get(k, np.nan) for k in zip(df.user_id, df.item_id)]
+                play_2w[key] = it.get("playtime_2weeks", 0)
+    keys = list(zip(df.user_id, df.item_id))
+    df["playtime_min"] = [play.get(k, np.nan) for k in keys]
     df["playtime_hours"] = df["playtime_min"] / 60
+    df["playtime_2weeks"] = [play_2w.get(k, np.nan) for k in keys]
+    df["items_count"] = df["user_id"].map(library_size)
+    print(f"Reviews whose author has a library record: {df.items_count.notna().mean():.1%}")
     print(f"Reviews matched to a playtime record: {df.playtime_min.notna().mean():.1%}")
 
     edges = [-0.01, 1, 5, 20, 50, 100, 500, np.inf]
@@ -667,6 +672,8 @@ if USER_ITEMS_FILE.exists():
 else:
     df["playtime_min"] = np.nan
     df["playtime_hours"] = np.nan
+    df["playtime_2weeks"] = np.nan
+    df["items_count"] = np.nan
     print("australian_users_items.json.gz not found; skipping playtime.")
 ```
 
@@ -688,11 +695,16 @@ if GAMES_FILE.exists():
 
     games["price"] = games["price"].map(to_price)
     games["genres"] = games["genres"].map(lambda g: g if isinstance(g, list) else [])
-    meta_cols = ["item_id", "app_name", "genres", "price", "early_access"]
+    games["tags"] = games["tags"].map(lambda g: g if isinstance(g, list) else [])
+    games["release_date"] = pd.to_datetime(games["release_date"], errors="coerce")
+    # The store's aggregate `sentiment` field is deliberately NOT kept: it summarises
+    # all Steam reviews of the game, including the ones in our val/test sets.
+    meta_cols = ["item_id", "app_name", "genres", "tags", "price", "early_access", "release_date"]
     df = df.drop(columns=[c for c in meta_cols[1:] if c in df.columns]).merge(
         games[meta_cols], on="item_id", how="left"
     )
     df["genres"] = df["genres"].map(lambda g: g if isinstance(g, list) else [])
+    df["tags"] = df["tags"].map(lambda g: g if isinstance(g, list) else [])
     df["is_free"] = (df["price"] == 0).astype(int)
     print(f"Reviews matched to game metadata: {df.app_name.notna().mean():.1%}")
 
@@ -720,9 +732,11 @@ if GAMES_FILE.exists():
     display(gs.rename(columns={"mean": "positive rate", "size": "reviews"}).T)
 else:
     df["genres"] = [[] for _ in range(len(df))]
+    df["tags"] = [[] for _ in range(len(df))]
     df["price"] = np.nan
     df["is_free"] = np.nan
     df["early_access"] = np.nan
+    df["release_date"] = pd.NaT
     print(
         "steam_games.json(.gz) not found; skipping game metadata (genre/price columns left empty)."
     )
@@ -772,14 +786,19 @@ keep = [
     "label",
     "split",
     "playtime_hours",
+    "playtime_2weeks",
+    "items_count",
     "genres",
+    "tags",
     "price",
     "is_free",
     "early_access",
+    "release_date",
     "helpful_yes",
     "helpful_total",
     "funny_votes",
     "edited",
+    "date",
     "year",
     "n_words",
     "likely_non_english",
@@ -787,9 +806,8 @@ keep = [
     "has_ascii_art",
 ]
 final = df[[c for c in keep if c in df.columns]].copy()
-final["genres"] = final["genres"].map(
-    lambda g: "|".join(g) if isinstance(g, list) else ""
-)
+for col in ["genres", "tags"]:
+    final[col] = final[col].map(lambda g: "|".join(g) if isinstance(g, list) else "")
 
 for s in ["train", "val", "test"]:
     part = final[final.split == s].drop(columns="split")
@@ -929,4 +947,472 @@ print(f"AUC: {auc}")
 ```
 
 Read in the data source files
+
+## Model 2
+
+Model 1 asks whether the words alone predict "recommend". Model 2 asks whether knowing **who** wrote the review and **which game** it is about adds anything on top of the words. We stack TF-IDF text features with behavioural, user, item and metadata features and feed them all to one class-weighted logistic regression.
+
+### 3.2.1 Load the shared splits
+
+These are the same files as Model 1. They already include the joins from Section 2.3.6: playtime and library size from `australian_users_items.json`, and genre, tags, price, early access and release date from `steam_games.json`.
+
+```{python}
+from pathlib import Path
+from scipy.sparse import hstack, csr_matrix
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.preprocessing import StandardScaler, MultiLabelBinarizer
+from sklearn.model_selection import StratifiedKFold
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import (
+    roc_auc_score,
+    f1_score,
+    balanced_accuracy_score,
+    confusion_matrix,
+)
+
+SPLIT_DIR = Path("data/processed")
+SEED = 42
+POS, NEG, NEUTRAL = "#1f77b4", "#e66101", "#7f7f7f"
+
+m2 = {
+    s: pd.read_csv(
+        SPLIT_DIR / f"{s}.csv",
+        dtype={"user_id": str, "item_id": str},
+        parse_dates=["date", "release_date"],
+        keep_default_na=False,
+        na_values=[""],
+    )
+    for s in ["train", "val", "test"]
+}
+import html
+
+for d in m2.values():
+    d["review"] = d["review"].fillna("").astype(str)
+    for col in ["genres", "tags"]:
+        d[col] = d[col].fillna("").map(lambda s: [html.unescape(g) for g in s.split("|") if g])
+
+tr, va, te = m2["train"], m2["val"], m2["test"]
+y_tr, y_va, y_te = tr["label"].values, va["label"].values, te["label"].values
+
+coverage = pd.DataFrame(
+    {
+        s: {
+            "reviews": len(d),
+            "author has a library record": d["items_count"].notna().mean(),
+            "game is in author's library (playtime)": d["playtime_hours"].notna().mean(),
+            "game has store metadata": d["early_access"].notna().mean(),
+            "game has a release date": d["release_date"].notna().mean(),
+            "review has a posted date": d["date"].notna().mean(),
+        }
+        for s, d in m2.items()
+    }
+)
+coverage
+```
+
+The joins are not complete. About a quarter of reviews have no playtime record, because the game isn't in the author's library at scrape time (refunded, gifted away, or a private library). About 9% of reviews are for games missing from the metadata file. Every feature that depends on a join gets a **missing indicator**, so the model can learn "unknown" as its own case instead of treating it as zero.
+
+### 3.2.2 Features
+
+| Group | Feature | Source | Why it might help |
+|---|---|---|---|
+| Behaviour | `log_playtime`, `under_1h`, `has_playtime` | user–items | People who dislike a game quit early (Section 2.3.6) |
+| | `played_recently` (playtime in last 2 weeks > 0) | user–items | Still playing means still engaged |
+| User | `log_items` (library size) | user–items | Casual vs. hardcore players |
+| | `log_user_reviews` | review counts | Frequent reviewers may be harsher |
+| | `user_rate` (smoothed, out-of-fold) | train labels only | Some users are just negative |
+| Item | `item_rate` (smoothed, out-of-fold), `log_item_reviews` | train labels only | Some games are simply worse |
+| | `log_price`, `is_free`, `early_access`, `game_age` | metadata + posted date | Expectations rise with price; unfinished games draw complaints |
+| | genres + 30 most common tags (multi-hot) | metadata | Some genres get harsher reviews |
+| Time | `year`, `undated` | posted date | Positive rate falls over time (Section 2.3.5) |
+| Review | `log_words`, `n_excl`, `n_question`, `caps_ratio`, `has_url`, `likely_non_english` | text | Short reviews skew positive, long ones critical |
+
+**What we leave out on purpose:**
+
+- **The store's `sentiment` field** ("Mostly Positive", ...). It is aggregated from *all* Steam reviews of the game, including the ones in our val/test sets, so using it would leak the label. We drop it at load time in Section 2.3.6.
+- **`helpful`, `funny` and `last_edited`.** These are collected *after* the review is posted, so they aren't available when a prediction would be made.
+
+**Leakage we can't fully remove:** playtime and library size are a snapshot taken at scrape time, possibly long after the review was written. A user who wrote a negative review and kept playing would still show high playtime, and the reverse can also happen. We treat this as a limitation.
+
+```{python}
+all_rows = pd.concat([tr, va, te])
+user_n = all_rows["user_id"].value_counts()
+item_n = all_rows["item_id"].value_counts()
+YEAR_FILL = all_rows["year"].max()  
+
+
+def base_features(d):
+    f = pd.DataFrame(index=d.index)
+    ph = d["playtime_hours"]
+    f["has_playtime"] = ph.notna().astype(int)
+    f["log_playtime"] = np.log1p(ph.fillna(0))
+    f["under_1h"] = (ph < 1).astype(int)
+    f["played_recently"] = (d["playtime_2weeks"] > 0).astype(int)
+
+    f["log_items"] = np.log1p(d["items_count"].fillna(0))
+    f["log_user_reviews"] = np.log1p(d["user_id"].map(user_n))
+    f["log_item_reviews"] = np.log1p(d["item_id"].map(item_n))
+
+    f["has_meta"] = d["early_access"].notna().astype(int)
+    f["has_price"] = d["price"].notna().astype(int)
+    f["log_price"] = np.log1p(d["price"].fillna(0))
+    f["is_free"] = (d["price"] == 0).astype(int)
+    f["early_access"] = d["early_access"].astype(str).eq("True").astype(int)
+    age = (d["date"] - d["release_date"]).dt.days / 365.25
+    f["has_game_age"] = age.notna().astype(int)
+    f["game_age"] = age.clip(-1, 15).fillna(0)
+
+    f["undated"] = d["year"].isna().astype(int)
+    f["year"] = d["year"].fillna(YEAR_FILL)
+
+    text = d["review"]
+    f["log_words"] = np.log1p(d["n_words"])
+    f["n_excl"] = np.log1p(text.str.count("!"))
+    f["n_question"] = np.log1p(text.str.count(r"\?"))
+    f["caps_ratio"] = text.map(
+        lambda s: sum(c.isupper() for c in s) / max(1, sum(c.isalpha() for c in s))
+    )
+    f["has_url"] = d["has_url"]
+    f["likely_non_english"] = d["likely_non_english"]
+    return f
+
+
+F_tr, F_va, F_te = base_features(tr), base_features(va), base_features(te)
+F_tr.describe().T[["mean", "std", "min", "max"]]
+```
+
+### 3.2.3 Target encoding without leakage
+
+`user_rate` and `item_rate` are **target encodings**: the share of a user's (or game's) other reviews that are positive. They are only safe if they never see the label they're predicting:
+
+1. They are computed from **training labels only**. Val and test rows look up rates from the full training set.
+2. They are **smoothed** toward the global rate, so a game with one positive review gets something close to 88.5%, not 100%: $\text{rate} = \dfrac{\text{positives} + \alpha \cdot \text{global rate}}{n + \alpha}$, with $\alpha = 5$.
+3. For **training rows** they are computed **out-of-fold** (5 folds), so a review never contributes to its own feature. Without this, the model would learn to trust `item_rate` far more than it deserves on unseen data.
+
+Cold-start users and games (no training reviews) fall back to the global rate.
+
+```{python}
+ALPHA = 5
+
+
+def smoothed_rate(fit_keys, fit_y, apply_keys):
+    prior = fit_y.mean()
+    stats = pd.DataFrame({"k": fit_keys.values, "y": fit_y}).groupby("k")["y"].agg(["sum", "count"])
+    pos = apply_keys.map(stats["sum"]).fillna(0)
+    n = apply_keys.map(stats["count"]).fillna(0)
+    return ((pos + ALPHA * prior) / (n + ALPHA)).values
+
+
+def add_target_encodings(key):
+    oof = np.zeros(len(tr))
+    folds = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
+    for fit_idx, out_idx in folds.split(tr, y_tr):
+        oof[out_idx] = smoothed_rate(tr[key].iloc[fit_idx], y_tr[fit_idx], tr[key].iloc[out_idx])
+    name = key.replace("_id", "_rate")
+    F_tr[name] = oof
+    F_va[name] = smoothed_rate(tr[key], y_tr, va[key])
+    F_te[name] = smoothed_rate(tr[key], y_tr, te[key])
+
+
+add_target_encodings("user_id")
+add_target_encodings("item_id")
+
+seen_items = set(tr["item_id"])
+seen_users = set(tr["user_id"])
+print(f"Test reviews whose game has training reviews:   {te['item_id'].isin(seen_items).mean():.1%}")
+print(f"Test reviews whose author has training reviews: {te['user_id'].isin(seen_users).mean():.1%}")
+print(
+    f"Spread of item_rate (std): train OOF {F_tr.item_rate.std():.3f}, test {F_te.item_rate.std():.3f}; "
+    f"user_rate: train OOF {F_tr.user_rate.std():.3f}, test {F_te.user_rate.std():.3f}"
+)
+```
+
+The train and test spreads of each rate should be similar. If training rows used in-fold rates instead, the train spread would be much larger (every single-review user would get a rate near 0 or 1), and the model would overfit to it.
+
+`user_rate` carries little signal because most authors wrote only one review (Section 2.3.5), so it is mostly the global rate. `item_rate` is the useful one.
+
+### 3.2.4 Build the design matrices
+
+Text uses TF-IDF on unigrams and bigrams, fit on train only. We keep stopwords, because negation like "not worth" is one of the strongest signals (Section 2.3.4). Numeric features are standardised using train statistics. Genres and tags are 0/1 columns.
+
+```{python}
+tfidf = TfidfVectorizer(
+    ngram_range=(1, 2),
+    min_df=3,
+    max_features=50000,
+    sublinear_tf=True,
+    token_pattern=r"(?u)\b[\w']+\b",
+)
+T_tr = tfidf.fit_transform(tr["review"])
+T_va = tfidf.transform(va["review"])
+T_te = tfidf.transform(te["review"])
+
+DUP = {"Early Access"}
+genre_counts = pd.Series([g for gs in tr["genres"] for g in gs]).value_counts()
+keep_genres = set(genre_counts[genre_counts >= 200].index) - DUP
+top_tags = set(pd.Series([t for ts in tr["tags"] for t in ts if t not in DUP]).value_counts().head(30).index)
+cat_tr, cat_va, cat_te = [
+    [
+        [f"genre: {g}" for g in gs if g in keep_genres] + [f"tag: {t}" for t in ts if t in top_tags]
+        for gs, ts in zip(d["genres"], d["tags"])
+    ]
+    for d in (tr, va, te)
+]
+mlb = MultiLabelBinarizer(sparse_output=True)
+C_tr = mlb.fit_transform(cat_tr).astype(float).tocsr()
+C_va = mlb.transform(cat_va).astype(float).tocsr()
+C_te = mlb.transform(cat_te).astype(float).tocsr()
+
+NUM_COLS = list(F_tr.columns)
+PLAYTIME_COLS = ["has_playtime", "log_playtime", "under_1h", "played_recently"]
+
+
+def design(num_cols, text=True, cats=False):
+    """Stack the requested feature blocks for train/val/test."""
+    blocks = {"tr": [], "va": [], "te": []}
+    if text:
+        blocks["tr"].append(T_tr); blocks["va"].append(T_va); blocks["te"].append(T_te)
+    if num_cols:
+        sc = StandardScaler().fit(F_tr[num_cols])
+        blocks["tr"].append(csr_matrix(sc.transform(F_tr[num_cols])))
+        blocks["va"].append(csr_matrix(sc.transform(F_va[num_cols])))
+        blocks["te"].append(csr_matrix(sc.transform(F_te[num_cols])))
+    if cats:
+        blocks["tr"].append(C_tr); blocks["va"].append(C_va); blocks["te"].append(C_te)
+    return [hstack(blocks[k]).tocsr() for k in ("tr", "va", "te")]
+
+
+print(f"TF-IDF features: {T_tr.shape[1]:,} | numeric: {len(NUM_COLS)} | genre/tag columns: {C_tr.shape[1]}")
+```
+
+### 3.2.5 Train, tune and evaluate
+
+We tune the regularisation strength `C` on the **validation** set (by ROC-AUC) separately for each variant, then report every variant on the **test** set exactly once. `class_weight="balanced"` stops the classifier from just predicting "recommended". It also means the default 0.5 threshold already balances the two classes, so we keep it.
+
+```{python}
+def evaluate(y, p, thr=0.5):
+    pred = (p >= thr).astype(int)
+    return {
+        "ROC-AUC": roc_auc_score(y, p) if np.ptp(p) > 0 else 0.5,
+        "Macro F1": f1_score(y, pred, average="macro"),
+        "Balanced acc.": balanced_accuracy_score(y, pred),
+        "F1 (not rec.)": f1_score(y, pred, pos_label=0, zero_division=0),
+    }
+
+
+C_GRID = [0.03, 0.1, 0.3, 1, 3, 10]
+
+
+def fit_lr(num_cols, text=True, cats=False):
+    X_tr, X_va, X_te = design(num_cols, text, cats)
+    best = None
+    for C in C_GRID:
+        clf = LogisticRegression(C=C, class_weight="balanced", max_iter=3000)
+        clf.fit(X_tr, y_tr)
+        auc = roc_auc_score(y_va, clf.predict_proba(X_va)[:, 1])
+        if best is None or auc > best[0]:
+            best = (auc, C, clf)
+    auc_va, C, clf = best
+    return {
+        "clf": clf,
+        "C": C,
+        "val AUC": auc_va,
+        "p_va": clf.predict_proba(X_va)[:, 1],
+        "p_te": clf.predict_proba(X_te)[:, 1],
+    }
+
+
+variants = {
+    "Features only (no text)": dict(num_cols=NUM_COLS, text=False, cats=True),
+    "Text only (TF-IDF)": dict(num_cols=[], text=True, cats=False),
+    "Text + playtime": dict(num_cols=PLAYTIME_COLS, text=True, cats=False),
+    "Text + all features (Model 2)": dict(num_cols=NUM_COLS, text=True, cats=True),
+}
+fits = {name: fit_lr(**kw) for name, kw in variants.items()}
+pd.DataFrame({k: {"best C": v["C"], "val ROC-AUC": v["val AUC"]} for k, v in fits.items()}).T
+```
+
+Model 2 is linear, so it can't express "playtime matters a lot between 0 and 2 hours and very little after that" except through the hand-made `under_1h` flag. As a nonlinear alternative we also try a **stacked gradient-boosted tree model** (Model 2b). It takes the numeric and genre/tag features plus one extra input: the text-only model's predicted log-odds. For training rows that prediction is computed **out-of-fold**, for the same reason as the target encodings.
+
+```{python}
+text_C = fits["Text only (TF-IDF)"]["C"]
+oof_text = np.zeros(len(tr))
+for fit_idx, out_idx in StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED).split(tr, y_tr):
+    m = LogisticRegression(C=text_C, class_weight="balanced", max_iter=3000)
+    m.fit(T_tr[fit_idx], y_tr[fit_idx])
+    oof_text[out_idx] = m.decision_function(T_tr[out_idx])
+text_clf = fits["Text only (TF-IDF)"]["clf"]
+
+
+def stack_matrix(F, C, text_logit):
+    return np.column_stack([F[NUM_COLS].values, C.toarray(), text_logit])
+
+
+S_tr = stack_matrix(F_tr, C_tr, oof_text)
+S_va = stack_matrix(F_va, C_va, text_clf.decision_function(T_va))
+S_te = stack_matrix(F_te, C_te, text_clf.decision_function(T_te))
+
+best = None
+for lr_ in [0.03, 0.1]:
+    for leaves in [15, 31]:
+        gbm = HistGradientBoostingClassifier(
+            learning_rate=lr_,
+            max_leaf_nodes=leaves,
+            max_iter=400,
+            l2_regularization=1.0,
+            class_weight="balanced",
+            early_stopping=True,
+            validation_fraction=0.1,
+            random_state=SEED,
+        ).fit(S_tr, y_tr)
+        auc = roc_auc_score(y_va, gbm.predict_proba(S_va)[:, 1])
+        if best is None or auc > best[0]:
+            best = (auc, (lr_, leaves), gbm)
+auc_va, params, gbm = best
+fits["Stacked GBM (Model 2b)"] = {
+    "clf": gbm,
+    "C": None,
+    "val AUC": auc_va,
+    "p_va": gbm.predict_proba(S_va)[:, 1],
+    "p_te": gbm.predict_proba(S_te)[:, 1],
+}
+print(f"Model 2b: learning_rate={params[0]}, max_leaf_nodes={params[1]}, val ROC-AUC {auc_va:.4f}")
+```
+
+### 3.2.6 Ablation: what does each block add?
+
+We also re-fit Model 1's two lexicon-count features here, so every row is scored by the same `evaluate` function on the same test set.
+
+```{python}
+def lexicon_counts(d):
+    words = d["review"].map(process_review).str.split()
+    return np.column_stack(
+        [
+            words.map(lambda ws: sum(w in positive_words for w in ws)),
+            words.map(lambda ws: sum(w in negative_words for w in ws)),
+        ]
+    )
+
+
+m1 = LogisticRegression().fit(lexicon_counts(tr), y_tr)
+
+rows = {"Always 'recommended'": evaluate(y_te, np.ones(len(y_te)))}
+rows["Model 1 (lexicon counts)"] = evaluate(y_te, m1.predict_proba(lexicon_counts(te))[:, 1])
+for name, f in fits.items():
+    rows[name] = evaluate(y_te, f["p_te"])
+ablation = pd.DataFrame(rows).T
+ablation.style.format("{:.3f}").highlight_max(color="#cfe3f3", axis=0)
+```
+
+```{python}
+show = ablation.drop(index=["Always 'recommended'"])
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), sharey=True)
+for ax, metric in zip(axes, ["ROC-AUC", "Macro F1"]):
+    vals = show[metric]
+    colors = [POS if "Model 2" in n else NEUTRAL for n in show.index]
+    ax.barh(show.index[::-1], vals[::-1], color=colors[::-1], height=0.6)
+    for i, v in enumerate(vals[::-1]):
+        ax.text(v + 0.003, i, f"{v:.3f}", va="center", fontsize=8)
+    lo = max(0, vals.min() - 0.08)
+    ax.set_xlim(lo, min(1, vals.max() + 0.04))
+    ax.set_title(f"Test {metric}")
+    ax.grid(axis="y", visible=False)
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+best_name = "Text + all features (Model 2)"
+for name in ["Text only (TF-IDF)", best_name]:
+    tn, fp, fn, tp = confusion_matrix(y_te, (fits[name]["p_te"] >= 0.5).astype(int)).ravel()
+    print(
+        f"{name:32s} | caught {tn:4d} of {tn + fp} negative reviews ({tn / (tn + fp):.1%}) "
+        f"| wrongly flagged {fn:4d} of {fn + tp} positive reviews ({fn / (fn + tp):.1%})"
+    )
+```
+
+### 3.2.7 Where does the context help?
+
+The ablation gives one average for the whole test set. Here we split the test set by the context we actually have for each review, and compare text-only with Model 2 on each group.
+
+```{python}
+p_text = fits["Text only (TF-IDF)"]["p_te"]
+p_m2 = fits[best_name]["p_te"]
+segments = {
+    "All test reviews": np.ones(len(te), bool),
+    "Has playtime record": te["playtime_hours"].notna().values,
+    "No playtime record": te["playtime_hours"].isna().values,
+    "Played < 1 hour": (te["playtime_hours"] < 1).values,
+    "Game seen in train (>= 5 reviews)": te["item_id"].map(tr["item_id"].value_counts()).fillna(0).ge(5).values,
+    "Game rare/unseen in train (< 5)": te["item_id"].map(tr["item_id"].value_counts()).fillna(0).lt(5).values,
+    "Short review (<= 3 words)": (te["n_words"] <= 3).values,
+}
+seg = pd.DataFrame(
+    {
+        name: {
+            "reviews": int(m.sum()),
+            "positive rate": y_te[m].mean(),
+            "AUC text only": roc_auc_score(y_te[m], p_text[m]),
+            "AUC Model 2": roc_auc_score(y_te[m], p_m2[m]),
+        }
+        for name, m in segments.items()
+    }
+).T
+seg["AUC gain"] = seg["AUC Model 2"] - seg["AUC text only"]
+seg.style.format({"reviews": "{:,.0f}", "positive rate": "{:.1%}", "AUC text only": "{:.3f}", "AUC Model 2": "{:.3f}", "AUC gain": "{:+.3f}"})
+```
+
+### 3.2.8 What did the model learn?
+
+Numeric features are standardised, so their coefficients are on a comparable scale: the change in log-odds of "recommended" per one standard deviation of the feature, holding the text fixed.
+
+```{python}
+clf = fits[best_name]["clf"]
+n_text = T_tr.shape[1]
+coef = pd.Series(clf.coef_[0][n_text : n_text + len(NUM_COLS)], index=NUM_COLS).sort_values()
+cat_coef = pd.Series(clf.coef_[0][n_text + len(NUM_COLS) :], index=mlb.classes_).sort_values()
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 6), gridspec_kw={"width_ratios": [1, 1]})
+axes[0].barh(coef.index, coef.values, color=[POS if c > 0 else NEG for c in coef.values], height=0.65)
+axes[0].axvline(0, color=NEUTRAL, lw=0.8)
+axes[0].set_xlabel("Coefficient (log-odds per 1 std. dev.)")
+axes[0].set_title("Numeric features")
+
+cat_show = pd.concat([cat_coef.head(8), cat_coef.tail(8)])
+axes[1].barh(cat_show.index, cat_show.values, color=[POS if c > 0 else NEG for c in cat_show.values], height=0.65)
+axes[1].axvline(0, color=NEUTRAL, lw=0.8)
+axes[1].set_xlabel("Coefficient (log-odds, genre/tag present)")
+axes[1].set_title("Genres & tags: 8 most negative / positive")
+for ax in axes:
+    ax.grid(axis="y", visible=False)
+    ax.tick_params(axis="y", labelsize=8)
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+vocab = tfidf.get_feature_names_out()
+text_coef = pd.Series(clf.coef_[0][:n_text], index=vocab)
+pd.DataFrame(
+    {
+        "most 'not recommended' n-grams": text_coef.nsmallest(15).index,
+        "most 'recommended' n-grams": text_coef.nlargest(15).index,
+    }
+)
+```
+
+### 3.2.9 Takeaways
+
+- **Context adds real signal on top of the words.** Test ROC-AUC goes from 0.920 (text only) to 0.939, macro-F1 from 0.751 to 0.797, and F1 on the "not recommended" class from 0.581 to 0.652. Most of the gain is precision. Positive reviews wrongly flagged as negative drop from 626 to 442 (12.1% → 8.6%), while slightly more negatives are caught (78.9% → 80.1%).
+- **Playtime alone gives about a third of the gain** (AUC 0.920 → 0.927). The largest coefficients are `log_playtime` and `item_rate`, then `is_free` and `user_rate`. `under_1h` and `year` are the strongest negatives, matching the EDA in Sections 2.3.5–2.3.6.
+- **Words are still the main signal.** Context features without any text reach an AUC of 0.83. That is far above Model 1's lexicon counts (0.69) but well below TF-IDF.
+- **The gain is largest on short reviews** (+0.045 AUC on reviews of 3 words or fewer). "good game" says little, so knowing the game and the reviewer's playtime matters more there.
+- **Nonlinear stacking (Model 2b)** has the best AUC (0.944) and balanced accuracy (0.870). At the 0.5 threshold it flags more reviews as negative, so its macro-F1 is lower (0.761). We keep the logistic regression as Model 2: it is simpler, its coefficients are directly interpretable, and it is best on macro-F1. Model 2b shows how much headroom nonlinear effects leave.
+
+**Advantages:** cheap (trains in seconds on a CPU), interpretable, and uses signal a pure text model can never see.
+
+**Disadvantages:** it depends on joins with coverage gaps (25% of reviews have no playtime record, 9% no metadata). The target encodings need careful out-of-fold handling to avoid leakage. Cold-start users and games fall back to global rates. And playtime is a scrape-time snapshot that may postdate the review.
+
+**For Section 4:** does Model 2 close the gap to the transformer (Model 3), or even beat it? Context features help most on short, low-information reviews, which is also where a transformer has the least text to work with.
 
