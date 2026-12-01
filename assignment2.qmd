@@ -824,7 +824,7 @@ test  = pd.read_csv("data/processed/test.csv")
 | Positive rate drops over time | Note as a limitation |
 | Few reviews over 256 tokens | `max_length=256` for BERT |
 
-# Part 3) Modeling:
+# Part 3 Modeling:
 
 ## Model 1
 

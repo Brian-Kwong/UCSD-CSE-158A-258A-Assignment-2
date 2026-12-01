@@ -2256,7 +2256,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
   <li><a href="#save-the-splits" id="toc-save-the-splits" class="nav-link" data-scroll-target="#save-the-splits">2.4 Save the splits</a></li>
   <li><a href="#summary" id="toc-summary" class="nav-link" data-scroll-target="#summary">2.5 Summary</a></li>
   </ul></li>
-  <li><a href="#part-3-modeling" id="toc-part-3-modeling" class="nav-link" data-scroll-target="#part-3-modeling">Part 3) Modeling:</a>
+  <li><a href="#part-3-modeling" id="toc-part-3-modeling" class="nav-link" data-scroll-target="#part-3-modeling">Part 3 Modeling:</a>
   <ul class="collapse">
   <li><a href="#model-1" id="toc-model-1" class="nav-link" data-scroll-target="#model-1">Model 1</a></li>
   </ul></li>
@@ -2296,7 +2296,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 </header>
 
 
-<div id="29deed4a" class="cell" data-execution_count="1">
+<div id="91d78ff9" class="cell" data-execution_count="1">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> gzip</span>
@@ -2377,7 +2377,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 </table>
 <p>We went with the smaller Version 1 reviews (~59K) instead of Version 2 (~7.8M) so BERT is feasible on our hardware, and because it links to playtime.</p>
 <p>The files are Python dicts rather than strict JSON, so we parse each line with <code>ast.literal_eval</code>.</p>
-<div id="aa0a5dff" class="cell" data-execution_count="2">
+<div id="d8577afa" class="cell" data-execution_count="2">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> ast, gzip, json, re, os, warnings</span>
@@ -2444,7 +2444,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <section id="loading-the-data-in" class="level2">
 <h2 class="anchored" data-anchor-id="loading-the-data-in">2.2 Loading The Data In</h2>
 <p>Flatten each user’s reviews into one row per review.</p>
-<div id="c5fcb4bf" class="cell" data-execution_count="3">
+<div id="6b2aa660" class="cell" data-execution_count="3">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> open_text(path):</span>
@@ -2492,7 +2492,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <div class="cell-output cell-output-stdout">
 <pre><code>Raw reviews: 59,305  |  users: 25,458  |  games: 3,682</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="51">
+<div class="cell-output cell-output-display" data-execution_count="3">
 <div>
 
 
@@ -2559,7 +2559,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <li>Turn <code>recommend</code> into a 0/1 label.</li>
 </ol>
 <p>We don’t lowercase or remove stopwords here. Each model handles its own text processing.</p>
-<div id="2a6b7f67" class="cell" data-execution_count="4">
+<div id="01c96697" class="cell" data-execution_count="4">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>log <span class="op">=</span> [(<span class="st">&quot;Raw reviews&quot;</span>, <span class="bu">len</span>(raw))]</span>
@@ -2627,7 +2627,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <div class="cell-output cell-output-stdout">
 <pre><code>Reviews whose exact text also appears with the opposite label: 578 (kept; label noise)</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="52">
+<div class="cell-output cell-output-display" data-execution_count="4">
 <div>
 
 
@@ -2671,7 +2671,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 </div>
 </div>
 </div>
-<div id="2259ad08" class="cell" data-execution_count="5">
+<div id="de6d5996" class="cell" data-execution_count="5">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb8"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f&quot;Reviews with a parsed year: </span><span class="sc">{</span>df[<span class="st">&#39;year&#39;</span>]<span class="sc">.</span>notna()<span class="sc">.</span>mean()<span class="sc">:.1%}</span><span class="ss">&quot;</span>)</span>
@@ -2692,7 +2692,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <div class="cell-output cell-output-stdout">
 <pre><code>Reviews with a parsed year: 83.0%</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="53">
+<div class="cell-output cell-output-display" data-execution_count="5">
 <div>
 
 
@@ -2782,7 +2782,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <section id="train-val-test-split" class="level3">
 <h3 class="anchored" data-anchor-id="train-val-test-split">2.2.2 Train / val / test split</h3>
 <p>80/10/10, stratified by label, seed 42. We split before looking at word stats so nothing from val/test leaks into our choices. All three models should load these files instead of re-splitting.</p>
-<div id="d2ffc576" class="cell" data-execution_count="6">
+<div id="15867e5b" class="cell" data-execution_count="6">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb10"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>train_idx, temp_idx <span class="op">=</span> train_test_split(</span>
@@ -2803,7 +2803,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a>    games<span class="op">=</span>(<span class="st">&quot;item_id&quot;</span>, <span class="st">&quot;nunique&quot;</span>),</span>
 <span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a>).loc[[<span class="st">&quot;train&quot;</span>, <span class="st">&quot;val&quot;</span>, <span class="st">&quot;test&quot;</span>]]</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
-<div class="cell-output cell-output-display" data-execution_count="54">
+<div class="cell-output cell-output-display" data-execution_count="6">
 <div>
 
 
@@ -2858,7 +2858,7 @@ var requirejs,require,define;(function(global,setTimeout){var req,s,head,baseEle
 <h2 class="anchored" data-anchor-id="eda">2.3 EDA</h2>
 <section id="label-balance" class="level3">
 <h3 class="anchored" data-anchor-id="label-balance">2.3.1 Label balance</h3>
-<div id="f30e20a2" class="cell" data-execution_count="7">
+<div id="d2545859" class="cell" data-execution_count="7">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>counts <span class="op">=</span> df[<span class="st">&quot;label&quot;</span>].value_counts().sort_index()</span>
@@ -2904,7 +2904,7 @@ Always-predict-positive baseline -&gt; accuracy 88.5%, balanced accuracy 50.0%, 
 </section>
 <section id="review-length-analysis" class="level3">
 <h3 class="anchored" data-anchor-id="review-length-analysis">2.3.2 Review Length Analysis</h3>
-<div id="9286ed79" class="cell" data-execution_count="8">
+<div id="2ca87222" class="cell" data-execution_count="8">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>fig, axes <span class="op">=</span> plt.subplots(<span class="dv">1</span>, <span class="dv">2</span>, figsize<span class="op">=</span>(<span class="dv">11</span>, <span class="fl">3.5</span>))</span>
@@ -2950,7 +2950,7 @@ Always-predict-positive baseline -&gt; accuracy 88.5%, balanced accuracy 50.0%, 
 </figure>
 </div>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="56">
+<div class="cell-output cell-output-display" data-execution_count="8">
 <div>
 
 
@@ -3012,7 +3012,7 @@ Always-predict-positive baseline -&gt; accuracy 88.5%, balanced accuracy 50.0%, 
 </div>
 </div>
 </div>
-<div id="97b992c7" class="cell" data-execution_count="9">
+<div id="29d6f958" class="cell" data-execution_count="9">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb14"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>short <span class="op">=</span> df[df.n_words <span class="op">&lt;=</span> <span class="dv">3</span>]</span>
@@ -3027,7 +3027,7 @@ Always-predict-positive baseline -&gt; accuracy 88.5%, balanced accuracy 50.0%, 
 
 Most common very short reviews:</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="57">
+<div class="cell-output cell-output-display" data-execution_count="9">
 <div>
 
 
@@ -3113,7 +3113,7 @@ Most common very short reviews:</code></pre>
 </section>
 <section id="language-and-noise" class="level3">
 <h3 class="anchored" data-anchor-id="language-and-noise">2.3.3 Language and noise</h3>
-<div id="29b9b80f" class="cell" data-execution_count="10">
+<div id="b12b99ad" class="cell" data-execution_count="10">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb16"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> non_ascii_frac(s):</span>
@@ -3153,7 +3153,7 @@ Most common very short reviews:</code></pre>
 <span id="cb16-35"><a href="#cb16-35" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb16-36"><a href="#cb16-36" aria-hidden="true" tabindex="-1"></a>noise</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
-<div class="cell-output cell-output-display" data-execution_count="58">
+<div class="cell-output cell-output-display" data-execution_count="10">
 <div>
 
 
@@ -3192,7 +3192,7 @@ Most common very short reviews:</code></pre>
 </div>
 </div>
 </div>
-<div id="463bdb72" class="cell" data-execution_count="11">
+<div id="00957c80" class="cell" data-execution_count="11">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb17"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="st">&quot;Examples of likely non-English reviews:&quot;</span>)</span>
@@ -3213,7 +3213,7 @@ Most common very short reviews:</code></pre>
 <section id="which-words-separate-the-classes" class="level3">
 <h3 class="anchored" data-anchor-id="which-words-separate-the-classes">2.3.4 Which words separate the classes?</h3>
 <p>Ranked by log-odds with a Dirichlet prior (Monroe et al., 2008), on the training set only.</p>
-<div id="85305f3d" class="cell" data-execution_count="12">
+<div id="ca3355fa" class="cell" data-execution_count="12">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb19"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a>cv <span class="op">=</span> CountVectorizer(</span>
@@ -3260,7 +3260,7 @@ Most common very short reviews:</code></pre>
 </div>
 </div>
 </div>
-<div id="4e6dc93f" class="cell" data-execution_count="13">
+<div id="21f5a519" class="cell" data-execution_count="13">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb21"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a>probe <span class="op">=</span> [<span class="st">&quot;fun&quot;</span>, <span class="st">&quot;worth&quot;</span>, <span class="st">&quot;recommend&quot;</span>, <span class="st">&quot;good&quot;</span>, <span class="st">&quot;buy&quot;</span>]</span>
@@ -3280,7 +3280,7 @@ Most common very short reviews:</code></pre>
 <span id="cb21-15"><a href="#cb21-15" aria-hidden="true" tabindex="-1"></a>            )</span>
 <span id="cb21-16"><a href="#cb21-16" aria-hidden="true" tabindex="-1"></a>pd.DataFrame(rows)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
-<div class="cell-output cell-output-display" data-execution_count="61">
+<div class="cell-output cell-output-display" data-execution_count="13">
 <div>
 
 
@@ -3410,7 +3410,7 @@ Most common very short reviews:</code></pre>
 </section>
 <section id="users-and-games" class="level3">
 <h3 class="anchored" data-anchor-id="users-and-games">2.3.5 Users and games</h3>
-<div id="d60fc9aa" class="cell" data-execution_count="14">
+<div id="95a902fb" class="cell" data-execution_count="14">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb22"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a>per_user <span class="op">=</span> df.groupby(<span class="st">&quot;user_id&quot;</span>).size()</span>
@@ -3456,7 +3456,7 @@ Most common very short reviews:</code></pre>
 </figure>
 </div>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="62">
+<div class="cell-output cell-output-display" data-execution_count="14">
 <div>
 
 
@@ -3495,7 +3495,7 @@ Most common very short reviews:</code></pre>
 </div>
 </div>
 </div>
-<div id="ed0c875c" class="cell" data-execution_count="15">
+<div id="df2e2b8e" class="cell" data-execution_count="15">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb23"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a>item_stats <span class="op">=</span> train.groupby(<span class="st">&quot;item_id&quot;</span>)[<span class="st">&quot;label&quot;</span>].agg(pos_rate<span class="op">=</span><span class="st">&quot;mean&quot;</span>, n<span class="op">=</span><span class="st">&quot;size&quot;</span>)</span>
@@ -3540,7 +3540,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 </div>
 </div>
 <p>Most users wrote just one review, so user features won’t help much. Games are very different though: some are under 60% positive, others above 95%. That’s the case for Model 2 using a per-game positive rate (computed from train only, smoothed for rare games). Only 3% of test reviews are for games not seen in training.</p>
-<div id="2719d91b" class="cell" data-execution_count="16">
+<div id="16bf7c94" class="cell" data-execution_count="16">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb25"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a>yr <span class="op">=</span> df.dropna(subset<span class="op">=</span>[<span class="st">&quot;year&quot;</span>]).groupby(<span class="st">&quot;year&quot;</span>)[<span class="st">&quot;label&quot;</span>].agg([<span class="st">&quot;size&quot;</span>, <span class="st">&quot;mean&quot;</span>])</span>
@@ -3574,7 +3574,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 <div class="cell-output cell-output-stdout">
 <pre><code>Reviews with no parsed year (posted in the crawl year): 17.0%, positive rate 81.9%</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="64">
+<div class="cell-output cell-output-display" data-execution_count="16">
 <div>
 
 
@@ -3619,7 +3619,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 </section>
 <section id="context-features-for-model-2" class="level3">
 <h3 class="anchored" data-anchor-id="context-features-for-model-2">2.3.6 Context features for Model 2</h3>
-<div id="13491aaf" class="cell" data-execution_count="17">
+<div id="eefb205d" class="cell" data-execution_count="17">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb27"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a>df[<span class="st">&quot;has_helpful_votes&quot;</span>] <span class="op">=</span> (df.helpful_total <span class="op">&gt;</span> <span class="dv">0</span>).astype(<span class="bu">int</span>)</span>
@@ -3650,7 +3650,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 <span id="cb27-26"><a href="#cb27-26" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb27-27"><a href="#cb27-27" aria-hidden="true" tabindex="-1"></a>votes</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
-<div class="cell-output cell-output-display" data-execution_count="65">
+<div class="cell-output cell-output-display" data-execution_count="17">
 <div>
 
 
@@ -3688,7 +3688,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 </div>
 </div>
 </div>
-<div id="87769d98" class="cell" data-execution_count="18">
+<div id="7ab9e76b" class="cell" data-execution_count="18">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb28"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> USER_ITEMS_FILE.exists():</span>
@@ -3739,7 +3739,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 <pre><code>australian_users_items.json.gz not found; skipping playtime.</code></pre>
 </div>
 </div>
-<div id="a3290b64" class="cell" data-execution_count="19">
+<div id="929a92d6" class="cell" data-execution_count="19">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb30"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb30-1"><a href="#cb30-1" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> GAMES_FILE.exists():</span>
@@ -3811,7 +3811,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 <section id="length-in-bert-tokens" class="level3">
 <h3 class="anchored" data-anchor-id="length-in-bert-tokens">2.3.7 Length in BERT tokens</h3>
 <p>BERT caps out at 512 tokens. Estimated here at ~1.3 tokens per word since <code>transformers</code> isn’t installed.</p>
-<div id="4577c357" class="cell" data-execution_count="20">
+<div id="7d45d6bd" class="cell" data-execution_count="20">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb32"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb32-1"><a href="#cb32-1" aria-hidden="true" tabindex="-1"></a>sample <span class="op">=</span> df[<span class="st">&quot;review&quot;</span>].sample(<span class="bu">min</span>(<span class="dv">5000</span>, <span class="bu">len</span>(df)), random_state<span class="op">=</span>SEED)</span>
@@ -3839,7 +3839,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 <div class="cell-output cell-output-stdout">
 <pre><code>Token counts via approximation (1.3 tokens/word), on 5,000 sampled reviews</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="68">
+<div class="cell-output cell-output-display" data-execution_count="20">
 <div>
 
 
@@ -3874,7 +3874,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 </section>
 <section id="save-the-splits" class="level2">
 <h2 class="anchored" data-anchor-id="save-the-splits">2.4 Save the splits</h2>
-<div id="d5c018d2" class="cell" data-execution_count="21">
+<div id="d20a079f" class="cell" data-execution_count="21">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb34"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb34-1"><a href="#cb34-1" aria-hidden="true" tabindex="-1"></a>keep <span class="op">=</span> [</span>
@@ -3921,7 +3921,7 @@ Test reviews whose game is unseen in train: 3.2%; with &lt; 5 training reviews: 
 val  :   5,839 rows  -&gt;  data\processed\val.csv  (round-trip OK)
 test :   5,840 rows  -&gt;  data\processed\test.csv  (round-trip OK)</code></pre>
 </div>
-<div class="cell-output cell-output-display" data-execution_count="69">
+<div class="cell-output cell-output-display" data-execution_count="21">
 <div>
 
 
@@ -4117,11 +4117,11 @@ test :   5,840 rows  -&gt;  data\processed\test.csv  (round-trip OK)</code></pre
 </section>
 </section>
 <section id="part-3-modeling" class="level1">
-<h1>Part 3) Modeling:</h1>
+<h1>Part 3 Modeling:</h1>
 <section id="model-1" class="level2">
 <h2 class="anchored" data-anchor-id="model-1">Model 1</h2>
 <p>Baseline based of simple logistic regression, number of “positive” words in rating</p>
-<div id="761ef3ef" class="cell" data-execution_count="22">
+<div id="8a7a10e5" class="cell" data-execution_count="22">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb37"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Downloads the necessary NLTK data for text processing</span></span>
@@ -4130,7 +4130,7 @@ test :   5,840 rows  -&gt;  data\processed\test.csv  (round-trip OK)</code></pre
 <span id="cb37-4"><a href="#cb37-4" aria-hidden="true" tabindex="-1"></a>negative_words <span class="op">=</span> <span class="bu">set</span>(nltk.corpus.opinion_lexicon.negative())</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
 </div>
-<div id="df166f6b" class="cell" data-execution_count="23">
+<div id="9d958e02" class="cell" data-execution_count="23">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb38"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb38-1"><a href="#cb38-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> string</span>
@@ -4150,7 +4150,7 @@ test :   5,840 rows  -&gt;  data\processed\test.csv  (round-trip OK)</code></pre
 <span id="cb38-15"><a href="#cb38-15" aria-hidden="true" tabindex="-1"></a>    <span class="cf">pass</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
 </div>
-<div id="7e607aa3" class="cell" data-execution_count="24">
+<div id="d46af4c1" class="cell" data-execution_count="24">
 <details class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb39"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> sklearn.model_selection <span class="im">import</span> train_test_split</span>
@@ -5596,7 +5596,7 @@ AUC: 0.7002651818881729</code></pre>
 <span id="cb41-866"><a href="#cb41-866" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> Positive rate drops over time <span class="pp">|</span> Note as a limitation <span class="pp">|</span></span>
 <span id="cb41-867"><a href="#cb41-867" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> Few reviews over 256 tokens <span class="pp">|</span> <span class="in">`max_length=256`</span> for BERT <span class="pp">|</span></span>
 <span id="cb41-868"><a href="#cb41-868" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb41-869"><a href="#cb41-869" aria-hidden="true" tabindex="-1"></a><span class="fu"># Part 3) Modeling:</span></span>
+<span id="cb41-869"><a href="#cb41-869" aria-hidden="true" tabindex="-1"></a><span class="fu"># Part 3 Modeling:</span></span>
 <span id="cb41-870"><a href="#cb41-870" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb41-871"><a href="#cb41-871" aria-hidden="true" tabindex="-1"></a><span class="fu">## Model 1</span></span>
 <span id="cb41-872"><a href="#cb41-872" aria-hidden="true" tabindex="-1"></a></span>
