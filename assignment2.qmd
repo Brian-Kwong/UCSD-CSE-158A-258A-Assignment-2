@@ -1,8 +1,7 @@
 ---
 title: "Steam Games Reviews' Classifications and Predictions"
 jupyter: python3
-author: "Brian Kwong, Chau Nguyen, Christian Fausto, Doanh Nguyen"
-date: today
+author: ""
 format: 
   html:
     theme: Minty
@@ -17,6 +16,7 @@ execute:
   message: false
   warning: false
 ---
+
 
 
 ```{python}
@@ -824,7 +824,7 @@ test  = pd.read_csv("data/processed/test.csv")
 | Positive rate drops over time | Note as a limitation |
 | Few reviews over 256 tokens | `max_length=256` for BERT |
 
-# Part 3 Modeling:
+# Part 3) Modeling:
 
 ## Model 1
 
@@ -856,7 +856,6 @@ def count_number_of_positive_words(review_text, list_of_positive_words_vector):
 ```
 
 ```{python}
-from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     confusion_matrix,
@@ -867,38 +866,38 @@ from sklearn.metrics import (
     f1_score,
 )
 
+train = pd.read_csv("data/processed/train.csv")
+val = pd.read_csv("data/processed/val.csv")
+test = pd.read_csv("data/processed/test.csv")
+
 # Extract the text and recommended status for each review
-df[["review", "recommend"]]
+train_df = train[["review", "label"]]
+val_df = val[["review", "label"]]
+test_df = test[["review", "label"]]
+
 
 # Convert blank reviews to empty strings
-df["review"] = df["review"].fillna("").apply(process_review)
+for df in [train_df, val_df, test_df]:
+    df["review"] = df["review"].fillna("").apply(process_review)
+    # For each review, count the number of positive words
+    df["positive_word_count"] = df["review"].apply(
+        lambda review: sum(word in positive_words for word in review.split())
+    )
 
-# For each review, count the number of positive words
-df["positive_word_count"] = df["review"].apply(
-    lambda review: sum(word in positive_words for word in review.split())
-)
-
-# For each review, count the number of negative words
-df["negative_word_count"] = df["review"].apply(
-    lambda review: sum(word in negative_words for word in review.split())
-)
-
-# Split data for training and testing
-x = df[["positive_word_count", "negative_word_count"]]
-y = df["recommend"]
-x_train, x_test, y_train, y_test = train_test_split(
-    x, y, test_size=0.2, random_state=42
-)
+    # For each review, count the number of negative words
+    df["negative_word_count"] = df["review"].apply(
+        lambda review: sum(word in negative_words for word in review.split())
+    )
 
 # Perform logistic regression
 model = LogisticRegression()
-model.fit(x_train, y_train)
+model.fit(train_df[["positive_word_count", "negative_word_count"]], train_df["label"])
 
 # Predict using the test data
-y_pred = model.predict(x_test)
+y_pred = model.predict(test_df[["positive_word_count", "negative_word_count"]])
 
 
-accuracy = accuracy_score(y_test, y_pred)
+accuracy = accuracy_score(test_df["label"], y_pred)
 print(f"Accuracy: {accuracy}")
 
 # Print the logistic regression coefficients
@@ -906,22 +905,25 @@ print(f"Intercept: {model.intercept_[0]}")
 print(f"Coefficient: {model.coef_[0][0]}")
 
 # Calculate the true positives, true negatives, false positives, and false negatives
-tn, fp, fn, tp = confusion_matrix(y_test, y_pred).ravel()
+tn, fp, fn, tp = confusion_matrix(test_df["label"], y_pred).ravel()
 print(f"True Positives: {tp}")
 print(f"True Negatives: {tn}")
 print(f"False Positives: {fp}")
 print(f"False Negatives: {fn}")
 
 # Calculate precision, recall, and F1 score
-precision = precision_score(y_test, y_pred)
-recall = recall_score(y_test, y_pred)
-f1 = f1_score(y_test, y_pred)
+precision = precision_score(test_df["label"], y_pred)
+recall = recall_score(test_df["label"], y_pred)
+f1 = f1_score(test_df["label"], y_pred)
 print(f"Precision: {precision}")
 print(f"Recall: {recall}")
 print(f"F1 Score: {f1}")
 
 # Calculate the area under the ROC curve (AUC)
-auc = roc_auc_score(y_test, model.predict_proba(x_test)[:, 1])
+auc = roc_auc_score(
+    test_df["label"],
+    model.predict_proba(test_df[["positive_word_count", "negative_word_count"]])[:, 1],
+)
 print(f"AUC: {auc}")
 ```
 
