@@ -224,3 +224,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Raw Steam data (download from McAuley lab; users_items is >100MB)
+data/*.json
