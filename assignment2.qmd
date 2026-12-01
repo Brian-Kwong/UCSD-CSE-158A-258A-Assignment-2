@@ -1,8 +1,9 @@
 ---
-title: "Steam Games Reviews' Classifications and Predictions"
+title: Steam Games Reviews' Classifications and Predictions
 jupyter: python3
-author: ""
-format: 
+author: "Brian Kwong, Chau Nguyen, Christian Fausto, Doanh Nguyen"
+date: today
+format:
   html:
     theme: Minty
     toc: true
@@ -11,13 +12,12 @@ format:
     code-tools: true
     code-fold: true
 editor: source
-execute: 
+execute:
   error: true
   echo: true
   message: false
   warning: false
 ---
-
 
 
 ```{python}
@@ -51,7 +51,7 @@ Accuracy itself isn't a strong indicator of model performance when the classes a
 
 ## 1.2 Baselines
 
-The most basic baseline we can create is a majority class classifier, which always predicts the most frequent class in the training data (`recommended`). In that basic baseline the accuracy would still be quite high, ~85%, as the data is heavily skewed toward `recommended` reviews. The ROC-AUC, macro F1, and balanced accuracy would all be 0.5, however, because the classifier provides no meaningful discrimination between the two classes.
+The most basic baseline we can create is a majority class classifier, which always predicts the most frequent class in the training data (`recommended`). In that basic baseline the accuracy would still be quite high, ~88.5%, as the data is heavily skewed toward `recommended` reviews. The ROC-AUC, macro F1, and balanced accuracy would all be 0.5, however, because the classifier provides no meaningful discrimination between the two classes.
 
 ## 1.3 Choosing Our Models
 
@@ -197,6 +197,18 @@ raw.head(3)
 We don't lowercase or remove stopwords here. Each model handles its own text processing.
 
 ```{python}
+import ftfy
+
+
+def clean_steam_review(text: str) -> str:
+    if not isinstance(text, str):
+        return text
+    # 1. Repairs mojibake like 'â™¥â™¥â™¥â™¥' -> '♥♥♥♥'
+    fixed = ftfy.fix_text(text)
+    fixed = fixed.replace("♥", "*")
+    return fixed
+
+
 log = [("Raw reviews", len(raw))]
 df = raw.copy()
 
@@ -244,6 +256,7 @@ def parse_funny(s):
     return int(m.group(1).replace(",", "")) if m else 0
 
 
+df["review"] = df["review"].map(clean_steam_review)
 df["date"] = df["posted"].map(parse_date)
 df["year"] = df["date"].dt.year
 df[["helpful_yes", "helpful_total"]] = pd.DataFrame(
@@ -432,6 +445,109 @@ noise
 print("Examples of likely non-English reviews:")
 for t in df.loc[df.likely_non_english == 1, "review"].head(5):
     print(" -", t[:120].replace("\n", " "))
+```
+
+```{python}
+from collections import defaultdict
+import fasttext
+import torch
+from huggingface_hub import hf_hub_download
+from tqdm.auto import tqdm
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+import json
+
+translated_reviews = []
+if os.path.exists("translated_reviews.json"):
+    with open("translated_reviews.json", "r", encoding="utf-8") as f:
+        translated_reviews = json.load(f)
+else:
+    lid_path = hf_hub_download("facebook/fasttext-language-identification", "model.bin")
+    lid_model = fasttext.load_model(lid_path)
+
+    model_name = "facebook/nllb-200-distilled-600M"
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    # Use CPU if CUDA is not available
+    model = AutoModelForSeq2SeqLM.from_pretrained(
+        model_name, torch_dtype=torch.float16
+    ).to("cuda" if torch.cuda.is_available() else "cpu")
+    model.eval()
+
+    def detect_lang(text: str) -> str:
+        clean_text = text.replace("\n", " ").strip()
+        if not clean_text:
+            return "eng_Latn"
+        predictions = lid_model.f.predict(clean_text, 1, 0.0, "strict")
+        return predictions[0][1].replace("__label__", "") if predictions else "eng_Latn"
+
+    # 1. Group filtered reviews by detected source language
+    non_english_train_set = df[df["likely_non_english"] == True]
+    reviews = non_english_train_set["review"].tolist()
+    translated_reviews = [None] * len(reviews)
+
+    buckets = defaultdict(list)
+    for idx, text in enumerate(reviews):
+        if not isinstance(text, str) or not text.strip():
+            translated_reviews[idx] = text
+            continue
+        src_lang = detect_lang(text)
+        if src_lang == "eng_Latn":
+            translated_reviews[idx] = text
+        else:
+            buckets[src_lang].append((idx, text))
+
+    # 2. Translate in length-sorted FP16 batches
+    target_id = tokenizer.convert_tokens_to_ids("eng_Latn")
+    batch_size = 16
+    total_to_translate = sum(len(v) for v in buckets.values())
+
+    with (
+        tqdm(total=total_to_translate, desc="Translating reviews") as pbar,
+        torch.inference_mode(),
+    ):
+        for src_lang, items in buckets.items():
+            if tokenizer.convert_tokens_to_ids(src_lang) == tokenizer.unk_token_id:
+                src_lang = "eng_Latn"
+            tokenizer.src_lang = src_lang
+
+            items.sort(key=lambda x: len(x[1]))
+
+            for i in range(0, len(items), batch_size):
+                chunk = items[i : i + batch_size]
+                chunk_texts = [text for _, text in chunk]
+
+                inputs = tokenizer(
+                    chunk_texts,
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=512,
+                ).to("cuda")
+
+                generated = model.generate(
+                    **inputs,
+                    forced_bos_token_id=target_id,
+                    max_length=512,
+                )
+                decoded = tokenizer.batch_decode(generated, skip_special_tokens=True)
+
+                for (idx, _), trans in zip(chunk, decoded):
+                    translated_reviews[idx] = trans
+
+                pbar.update(len(chunk))
+    with open("translated_reviews.json", "w", encoding="utf-8") as f:
+        json.dump(translated_reviews, f, ensure_ascii=False, indent=4)
+```
+
+```{python}
+import importlib
+import numpy as np
+
+# 1. Restore the real np.array from the C extension without restarting the kernel
+importlib.reload(np)
+
+# 2. Now assign your already-computed translations to the DataFrame
+df.loc[non_english_train_set.index, "translated_review"] = translated_reviews
+print("Saved successfully!", df["translated_review"].notna().sum(), "rows updated.")
 ```
 
 Mostly English. A small slice is Thai or other scripts, all caps, links or ASCII art. Their positive rates are close to average, so we keep them and save the flags for error analysis later.
@@ -649,7 +765,9 @@ if USER_ITEMS_FILE.exists():
     df["playtime_hours"] = df["playtime_min"] / 60
     df["playtime_2weeks"] = [play_2w.get(k, np.nan) for k in keys]
     df["items_count"] = df["user_id"].map(library_size)
-    print(f"Reviews whose author has a library record: {df.items_count.notna().mean():.1%}")
+    print(
+        f"Reviews whose author has a library record: {df.items_count.notna().mean():.1%}"
+    )
     print(f"Reviews matched to a playtime record: {df.playtime_min.notna().mean():.1%}")
 
     edges = [-0.01, 1, 5, 20, 50, 100, 500, np.inf]
@@ -700,7 +818,15 @@ if GAMES_FILE.exists():
     games["release_date"] = pd.to_datetime(games["release_date"], errors="coerce")
     # The store's aggregate `sentiment` field is deliberately NOT kept: it summarises
     # all Steam reviews of the game, including the ones in our val/test sets.
-    meta_cols = ["item_id", "app_name", "genres", "tags", "price", "early_access", "release_date"]
+    meta_cols = [
+        "item_id",
+        "app_name",
+        "genres",
+        "tags",
+        "price",
+        "early_access",
+        "release_date",
+    ]
     df = df.drop(columns=[c for c in meta_cols[1:] if c in df.columns]).merge(
         games[meta_cols], on="item_id", how="left"
     )
@@ -784,6 +910,7 @@ keep = [
     "user_id",
     "item_id",
     "review",
+    "translated_review",
     "label",
     "split",
     "playtime_hours",
@@ -846,9 +973,14 @@ test  = pd.read_csv("data/processed/test.csv")
 
 # Part 3) Modeling:
 
-## Model 1
+## 3.1: Base Model w/ Just Positive and Negative Word Counts
 
-Baseline based of simple logistic regression, number of "positive" words in rating
+Lets start with a simple logistic regression model that only analyzes the "review" text of each review. We will then try to extract value and prediction sediment based off features such as:
+
+- The number of positive sounding words in each review
+- The number of negative sounding words in each review
+- The length of each review
+- Emoticons used in each review
 
 ```{python}
 # Downloads the necessary NLTK data for text processing
@@ -864,16 +996,13 @@ import string
 def process_review(review):
     # Do some ETL to clean and prepare the review text e.g remove punctuation, lowercase etc ...
     return review.lower().translate(str.maketrans("", "", string.punctuation)).strip()
-
-
-def count_number_of_positive_words(review_text, list_of_positive_words_vector):
-    """
-    Given a review text (in a sentence) and a list of positive words, count the number of positive words in the review.
-    The review should use cosine similarity to determine the positive words.
-    Returns the count of positive words in the review.
-    """
-    pass
 ```
+
+## 3.1 Base Model w/ Just Positive and Negative Word Counts
+
+We will first start out with a base model that uses only the positive and negative word counts as features.
+
+Positive and negative word counts are direct counts of the number of positive and negative words in each review based off the positive and negative word lists from the (NLTK) lexicon.
 
 ```{python}
 from sklearn.linear_model import LogisticRegression
@@ -891,9 +1020,9 @@ val = pd.read_csv("data/processed/val.csv")
 test = pd.read_csv("data/processed/test.csv")
 
 # Extract the text and recommended status for each review
-train_df = train[["review", "label"]]
-val_df = val[["review", "label"]]
-test_df = test[["review", "label"]]
+train_df = train[["review", "n_words", "label"]]
+val_df = val[["review", "n_words", "label"]]
+test_df = test[["review", "n_words", "label"]]
 
 
 # Convert blank reviews to empty strings
@@ -910,44 +1039,489 @@ for df in [train_df, val_df, test_df]:
     )
 
 # Perform logistic regression
-model = LogisticRegression()
-model.fit(train_df[["positive_word_count", "negative_word_count"]], train_df["label"])
+
+C = {0.01, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0}
+
+# Do a grid search over the regularization parameter C
+best_model = None
+best_c = None
+best_auc = 0
+for c in C:
+    model = LogisticRegression(C=c, class_weight="balanced", max_iter=1000)
+    model.fit(
+        train_df[["positive_word_count", "negative_word_count"]], train_df["label"]
+    )
+    val_pred_proba = model.predict_proba(
+        val_df[["positive_word_count", "negative_word_count"]]
+    )[:, 1]
+    val_auc = roc_auc_score(val_df["label"], val_pred_proba)
+    if val_auc > best_auc:
+        best_c = c
+        best_auc = val_auc
+        best_model = model
+
+model = best_model
+if model is None:
+    raise ValueError("No model was selected during grid search.")
+
+print(f"Best C: {best_c}, Best AUC: {best_auc}")
 
 # Predict using the test data
 y_pred = model.predict(test_df[["positive_word_count", "negative_word_count"]])
 
 
 accuracy = accuracy_score(test_df["label"], y_pred)
-print(f"Accuracy: {accuracy}")
 
-# Print the logistic regression coefficients
-print(f"Intercept: {model.intercept_[0]}")
-print(f"Coefficient: {model.coef_[0][0]}")
 
 # Calculate the true positives, true negatives, false positives, and false negatives
 tn, fp, fn, tp = confusion_matrix(test_df["label"], y_pred).ravel()
-print(f"True Positives: {tp}")
-print(f"True Negatives: {tn}")
-print(f"False Positives: {fp}")
-print(f"False Negatives: {fn}")
 
 # Calculate precision, recall, and F1 score
 precision = precision_score(test_df["label"], y_pred)
 recall = recall_score(test_df["label"], y_pred)
-f1 = f1_score(test_df["label"], y_pred)
-print(f"Precision: {precision}")
-print(f"Recall: {recall}")
-print(f"F1 Score: {f1}")
+macro_f1 = f1_score(test_df["label"], y_pred, average="macro")
 
 # Calculate the area under the ROC curve (AUC)
 auc = roc_auc_score(
     test_df["label"],
     model.predict_proba(test_df[["positive_word_count", "negative_word_count"]])[:, 1],
 )
-print(f"AUC: {auc}")
+
+# Create a results dictionary
+results = {
+    "C": best_c,
+    "Accuracy": accuracy,
+    "Precision": precision,
+    "Recall": recall,
+    "Macro F1 Score": macro_f1,
+    "AUC": auc,
+}
+
+# Make a table of results
+results_df = pd.DataFrame(results, index=[0])
+print(results_df.to_string(index=False))
 ```
 
-Read in the data source files
+## 3.1.2 Add length of review
+
+Next, we will add the length of each review as a feature to our model. As found earlier in the exploratory data analysis, longer reviews tend to have more negative as people often write longer reviews when they are dissatisfied with a product.
+
+```{python}
+best_model = None
+best_c = None
+best_auc = 0
+for c in C:
+    model = LogisticRegression(C=c, class_weight="balanced", max_iter=1000)
+    model.fit(
+        train_df[["positive_word_count", "negative_word_count", "n_words"]],
+        train_df["label"],
+    )
+    val_pred_proba = model.predict_proba(
+        val_df[["positive_word_count", "negative_word_count", "n_words"]]
+    )[:, 1]
+    val_auc = roc_auc_score(val_df["label"], val_pred_proba)
+    if val_auc > best_auc:
+        best_c = c
+        best_auc = val_auc
+        best_model = model
+model = best_model
+if model is None:
+    raise ValueError("No model was selected during grid search.")
+print(f"Best C: {best_c}, Best AUC: {best_auc}")
+
+# Predict using the test data
+y_pred = model.predict(
+    test_df[["positive_word_count", "negative_word_count", "n_words"]]
+)
+accuracy = accuracy_score(test_df["label"], y_pred)
+tn, fp, fn, tp = confusion_matrix(test_df["label"], y_pred).ravel()
+precision = precision_score(test_df["label"], y_pred)
+recall = recall_score(test_df["label"], y_pred)
+macro_f1 = f1_score(test_df["label"], y_pred, average="macro")
+auc = roc_auc_score(
+    test_df["label"],
+    model.predict_proba(
+        test_df[["positive_word_count", "negative_word_count", "n_words"]]
+    )[:, 1],
+)
+results = {
+    "C": best_c,
+    "Accuracy": accuracy,
+    "Precision": precision,
+    "Recall": recall,
+    "Macro F1 Score": macro_f1,
+    "AUC": auc,
+}
+results_df = pd.DataFrame(results, index=[0])
+display(results_df.style.hide(axis="index"))
+```
+
+## 3.1.2 Use Cosine Similarity to Group Similar Sounding Positive Words
+
+In 3.1.1 we only used direct matches to count positive and negative words. In this section, we will use cosine similarity to pull in similar sounding positive words that may not be exact matches as people often may have typos or use different word forms, that match the positive or negative words in the dictionary.
+
+```{python}
+from rapidfuzz import fuzz, process
+from nltk.sentiment.vader import VaderConstants
+
+NEGATE = VaderConstants.NEGATE
+import spacy
+
+nlp = spacy.load("en_core_web_lg")
+
+for word in NEGATE:
+    nlp.vocab[word].is_stop = False
+nlp.vocab["n't"].is_stop = False
+
+# Compute normalized word embeddings for positive and negative words
+positive_word_embeddings = np.array(
+    [nlp.vocab[w].vector for w in positive_words if nlp.vocab[w].has_vector]
+)
+negative_word_embeddings = np.array(
+    [nlp.vocab[w].vector for w in negative_words if nlp.vocab[w].has_vector]
+)
+positive_word_embeddings_normalized = np.linalg.norm(
+    positive_word_embeddings, axis=1, keepdims=True
+)
+negative_word_embeddings_normalized = np.linalg.norm(
+    negative_word_embeddings, axis=1, keepdims=True
+)
+positive_word_embeddings_normalized = (
+    positive_word_embeddings / positive_word_embeddings_normalized
+)
+negative_word_embeddings_normalized = (
+    negative_word_embeddings / negative_word_embeddings_normalized
+)
+
+
+# For each word in a review token, compute its similarity to positive and negative word embeddings
+def tokenize_review(review):
+    doc = nlp.make_doc(review)
+    return [token.text for token in doc if token.is_alpha and not token.is_stop]
+
+
+COSINE_THRESHOLD = 0.8
+MIN_WORD_LEN = 4
+FUZZ_THRESHOLD = 90
+
+
+train_df_old = train[["review", "n_words", "label"]]
+val_df_old = val[["review", "n_words", "label"]]
+test_df_old = test[["review", "n_words", "label"]]
+
+# Convert blank reviews to empty strings
+for df in [train_df_old, val_df_old, test_df_old]:
+    df["review"] = df["review"].fillna("").apply(process_review)
+    # For each review, count the number of positive words
+    df["positive_word_count"] = df["review"].apply(
+        lambda review: sum(word in positive_words for word in review.split())
+    )
+
+    # For each review, count the number of negative words
+    df["negative_word_count"] = df["review"].apply(
+        lambda review: sum(word in negative_words for word in review.split())
+    )
+
+train_df = train[["review", "n_words", "label"]]
+val_df = val[["review", "n_words", "label"]]
+test_df = test[["review", "n_words", "label"]]
+
+tokens = set()
+
+for df in [train_df, val_df, test_df]:
+    df["review"] = df["review"].fillna("").apply(process_review)
+
+    tok_reviews = [tokenize_review(review) for review in df["review"]]
+
+    for rev_tokens in tok_reviews:
+        tokens.update(rev_tokens)
+
+valid_tokens = [word for word in tokens if nlp.vocab[word].has_vector]
+token_vector = np.array([nlp.vocab[word].vector for word in valid_tokens])
+token_vector_normalized = token_vector / (
+    np.linalg.norm(token_vector, axis=1, keepdims=True) + 1e-8
+)
+
+max_positive_similarity = np.clip(
+    token_vector_normalized @ positive_word_embeddings_normalized.T, 0, 1
+).max(axis=1)
+max_negative_similarity = np.clip(
+    token_vector_normalized @ negative_word_embeddings_normalized.T, 0, 1
+).max(axis=1)
+positive_hit = (max_positive_similarity >= COSINE_THRESHOLD) & (
+    max_positive_similarity > max_negative_similarity
+)
+negative_hit = (max_negative_similarity >= COSINE_THRESHOLD) & (
+    max_negative_similarity > max_positive_similarity
+)
+
+token_lookup = {
+    token: (positive_hit[i], negative_hit[i]) for i, token in enumerate(valid_tokens)
+}
+
+unmatched_tokens = [
+    token
+    for token, (pos_hit, neg_hit) in token_lookup.items()
+    if not pos_hit and not neg_hit and len(token) >= MIN_WORD_LEN
+]
+
+if unmatched_tokens:
+    pos_scores = process.cdist(
+        unmatched_tokens,
+        positive_words,
+        scorer=fuzz.QRatio,
+        score_cutoff=FUZZ_THRESHOLD,
+        workers=-1,
+    ).max(axis=1)
+
+    neg_scores = process.cdist(
+        unmatched_tokens,
+        negative_words,
+        scorer=fuzz.QRatio,
+        score_cutoff=FUZZ_THRESHOLD,
+        workers=-1,
+    ).max(axis=1)
+
+    for token, pos_score, neg_score in zip(unmatched_tokens, pos_scores, neg_scores):
+        if pos_score > neg_score:
+            token_lookup[token] = (True, False)
+        elif neg_score > pos_score:
+            token_lookup[token] = (False, True)
+
+
+for df in [train_df, val_df, test_df]:
+    df["positive_word_count"] = df["review"].apply(
+        lambda review: sum(
+            token_lookup.get(token, (False, False))[0]
+            for token in tokenize_review(review)
+        )
+    )
+    df["negative_word_count"] = df["review"].apply(
+        lambda review: sum(
+            token_lookup.get(token, (False, False))[1]
+            for token in tokenize_review(review)
+        )
+    )
+
+# Comparison of how many positive and negative words are in each review before and after processing
+for df_old, df_new in [
+    (train_df_old, train_df),
+]:
+    print("Comparing before and after processing for the following training dataset:")
+    print("Before processing:")
+    print(df_old[["positive_word_count", "negative_word_count"]].describe())
+    print("After processing:")
+    print(df_new[["positive_word_count", "negative_word_count"]].describe())
+
+best_model = None
+best_c = None
+best_auc = 0
+for c in C:
+    model = LogisticRegression(C=c, class_weight="balanced", max_iter=1000)
+    model.fit(
+        train_df[["positive_word_count", "negative_word_count", "n_words"]],
+        train_df["label"],
+    )
+    val_pred_proba = model.predict_proba(
+        val_df[["positive_word_count", "negative_word_count", "n_words"]]
+    )[:, 1]
+    val_auc = roc_auc_score(val_df["label"], val_pred_proba)
+    if val_auc > best_auc:
+        best_c = c
+        best_auc = val_auc
+        best_model = model
+model = best_model
+if model is None:
+    raise ValueError("No model was selected during grid search.")
+print(f"Best C: {best_c}, Best AUC: {best_auc}")
+
+# Predict using the test data
+y_pred = model.predict(
+    test_df[["positive_word_count", "negative_word_count", "n_words"]]
+)
+accuracy = accuracy_score(test_df["label"], y_pred)
+tn, fp, fn, tp = confusion_matrix(test_df["label"], y_pred).ravel()
+precision = precision_score(test_df["label"], y_pred)
+recall = recall_score(test_df["label"], y_pred)
+macro_f1 = f1_score(test_df["label"], y_pred, average="macro")
+auc = roc_auc_score(
+    test_df["label"],
+    model.predict_proba(
+        test_df[["positive_word_count", "negative_word_count", "n_words"]]
+    )[:, 1],
+)
+results = {
+    "C": best_c,
+    "Accuracy": accuracy,
+    "Precision": precision,
+    "Recall": recall,
+    "Macro F1 Score": macro_f1,
+    "AUC": auc,
+}
+results_df = pd.DataFrame(results, index=[0])
+display(results_df.style.hide(axis="index"))
+```
+
+There was very slight improvement in the number of positive and negative words detected after processing, however what this demonstrates the importance of considering context in sentiment analysis. This is explored more in section 3.2.4
+
+## 3.2.4 Does NonEnglish reviews drag the Score down?
+
+Non-English reviews can indeed impact the accuracy of sentiment analysis models. Since most sentiment analysis tools are trained primarily on English data, they may struggle to correctly interpret the sentiment expressed in other languages. This can lead to misclassification of reviews, potentially lowering the overall performance of the model. Addressing this challenge may involve using multilingual sentiment analysis models or translating non-English reviews before analysis.
+
+To address this challenge, one approach is to translate non-English reviews into English before performing sentiment analysis. This can help ensure that the sentiment analysis model can accurately interpret the content, regardless of the original language. However, it is important to note that translation may not always preserve the nuances of the original text, and using multilingual sentiment analysis models can be an alternative solution.
+
+```{python}
+# Find how many non-English reviews are in the dataset
+number_of_non_english = train["likely_non_english"].sum()
+percent_non_english = number_of_non_english / len(train) * 100
+percent_non_english
+```
+
+Roughly ~2.5% of the reviews are non-English, and therefore we translated them to English using Meta /nllb-200 translation model.
+
+```{python}
+# Replace all the "reviews" with "translated_reviews" for those
+train_df = train[["review", "translated_review", "n_words", "label"]]
+val_df = val[["review", "translated_review", "n_words", "label"]]
+test_df = test[["review", "translated_review", "n_words", "label"]]
+
+# For reviews where "translated_review" is not empty, replace "review" with "translated_review"
+train_df["review"] = train_df["translated_review"].fillna(train_df["review"])
+val_df["review"] = val_df["translated_review"].fillna(val_df["review"])
+test_df["review"] = test_df["translated_review"].fillna(test_df["review"])
+
+# Be a little more lenient with the thresholds since translated reviews may have a bit of noise from the translation process
+COSINE_THRESHOLD = 0.75
+MIN_WORD_LEN = 4
+FUZZ_THRESHOLD = 90
+
+tokens = set()
+
+for df in [train_df, val_df, test_df]:
+    df["review"] = df["review"].fillna("").apply(process_review)
+
+    tok_reviews = [tokenize_review(review) for review in df["review"]]
+
+    for rev_tokens in tok_reviews:
+        tokens.update(rev_tokens)
+
+valid_tokens = [word for word in tokens if nlp.vocab[word].has_vector]
+token_vector = np.array([nlp.vocab[word].vector for word in valid_tokens])
+token_vector_normalized = token_vector / (
+    np.linalg.norm(token_vector, axis=1, keepdims=True) + 1e-8
+)
+
+max_positive_similarity = np.clip(
+    token_vector_normalized @ positive_word_embeddings_normalized.T, 0, 1
+).max(axis=1)
+max_negative_similarity = np.clip(
+    token_vector_normalized @ negative_word_embeddings_normalized.T, 0, 1
+).max(axis=1)
+positive_hit = (max_positive_similarity >= COSINE_THRESHOLD) & (
+    max_positive_similarity > max_negative_similarity
+)
+negative_hit = (max_negative_similarity >= COSINE_THRESHOLD) & (
+    max_negative_similarity > max_positive_similarity
+)
+
+token_lookup = {
+    token: (positive_hit[i], negative_hit[i]) for i, token in enumerate(valid_tokens)
+}
+
+unmatched_tokens = [
+    token
+    for token, (pos_hit, neg_hit) in token_lookup.items()
+    if not pos_hit and not neg_hit and len(token) >= MIN_WORD_LEN
+]
+
+if unmatched_tokens:
+    pos_scores = process.cdist(
+        unmatched_tokens,
+        positive_words,
+        scorer=fuzz.QRatio,
+        score_cutoff=FUZZ_THRESHOLD,
+        workers=-1,
+    ).max(axis=1)
+
+    neg_scores = process.cdist(
+        unmatched_tokens,
+        negative_words,
+        scorer=fuzz.QRatio,
+        score_cutoff=FUZZ_THRESHOLD,
+        workers=-1,
+    ).max(axis=1)
+
+    for token, pos_score, neg_score in zip(unmatched_tokens, pos_scores, neg_scores):
+        if pos_score > neg_score:
+            token_lookup[token] = (True, False)
+        elif neg_score > pos_score:
+            token_lookup[token] = (False, True)
+
+
+for df in [train_df, val_df, test_df]:
+    df["positive_word_count"] = df["review"].apply(
+        lambda review: sum(
+            token_lookup.get(token, (False, False))[0]
+            for token in tokenize_review(review)
+        )
+    )
+    df["negative_word_count"] = df["review"].apply(
+        lambda review: sum(
+            token_lookup.get(token, (False, False))[1]
+            for token in tokenize_review(review)
+        )
+    )
+
+best_model = None
+best_c = None
+best_auc = 0
+for c in C:
+    model = LogisticRegression(C=c, class_weight="balanced", max_iter=1000)
+    model.fit(
+        train_df[["positive_word_count", "negative_word_count", "n_words"]],
+        train_df["label"],
+    )
+    val_pred_proba = model.predict_proba(
+        val_df[["positive_word_count", "negative_word_count", "n_words"]]
+    )[:, 1]
+    val_auc = roc_auc_score(val_df["label"], val_pred_proba)
+    if val_auc > best_auc:
+        best_c = c
+        best_auc = val_auc
+        best_model = model
+model = best_model
+if model is None:
+    raise ValueError("No model was selected during grid search.")
+print(f"Best C: {best_c}, Best AUC: {best_auc}")
+
+# Predict using the test data
+y_pred = model.predict(
+    test_df[["positive_word_count", "negative_word_count", "n_words"]]
+)
+accuracy = accuracy_score(test_df["label"], y_pred)
+tn, fp, fn, tp = confusion_matrix(test_df["label"], y_pred).ravel()
+precision = precision_score(test_df["label"], y_pred)
+recall = recall_score(test_df["label"], y_pred)
+macro_f1 = f1_score(test_df["label"], y_pred, average="macro")
+auc = roc_auc_score(
+    test_df["label"],
+    model.predict_proba(
+        test_df[["positive_word_count", "negative_word_count", "n_words"]]
+    )[:, 1],
+)
+results = {
+    "C": best_c,
+    "Accuracy": accuracy,
+    "Precision": precision,
+    "Recall": recall,
+    "Macro F1 Score": macro_f1,
+    "AUC": auc,
+}
+results_df = pd.DataFrame(results, index=[0])
+display(results_df.style.hide(axis="index"))
+```
+
+With the translated reviews, we again improved the AUC very slightly (0.005), showing that while we can trying to eek out every bit of performance out of the basic sentiment analysis, the gains are marginal uuntil we consider the words in the context such as using TF-IDF to collect common bigram/trigram phrases, which will be explored more in the section below.
 
 ## Model 2
 
@@ -991,7 +1565,11 @@ import html
 for d in m2.values():
     d["review"] = d["review"].fillna("").astype(str)
     for col in ["genres", "tags"]:
-        d[col] = d[col].fillna("").map(lambda s: [html.unescape(g) for g in s.split("|") if g])
+        d[col] = (
+            d[col]
+            .fillna("")
+            .map(lambda s: [html.unescape(g) for g in s.split("|") if g])
+        )
 
 tr, va, te = m2["train"], m2["val"], m2["test"]
 y_tr, y_va, y_te = tr["label"].values, va["label"].values, te["label"].values
@@ -1001,7 +1579,9 @@ coverage = pd.DataFrame(
         s: {
             "reviews": len(d),
             "author has a library record": d["items_count"].notna().mean(),
-            "game is in author's library (playtime)": d["playtime_hours"].notna().mean(),
+            "game is in author's library (playtime)": d["playtime_hours"]
+            .notna()
+            .mean(),
             "game has store metadata": d["early_access"].notna().mean(),
             "game has a release date": d["release_date"].notna().mean(),
             "review has a posted date": d["date"].notna().mean(),
@@ -1040,7 +1620,7 @@ The joins are not complete. About a quarter of reviews have no playtime record, 
 all_rows = pd.concat([tr, va, te])
 user_n = all_rows["user_id"].value_counts()
 item_n = all_rows["item_id"].value_counts()
-YEAR_FILL = all_rows["year"].max()  
+YEAR_FILL = all_rows["year"].max()
 
 
 def base_features(d):
@@ -1099,7 +1679,11 @@ ALPHA = 5
 
 def smoothed_rate(fit_keys, fit_y, apply_keys):
     prior = fit_y.mean()
-    stats = pd.DataFrame({"k": fit_keys.values, "y": fit_y}).groupby("k")["y"].agg(["sum", "count"])
+    stats = (
+        pd.DataFrame({"k": fit_keys.values, "y": fit_y})
+        .groupby("k")["y"]
+        .agg(["sum", "count"])
+    )
     pos = apply_keys.map(stats["sum"]).fillna(0)
     n = apply_keys.map(stats["count"]).fillna(0)
     return ((pos + ALPHA * prior) / (n + ALPHA)).values
@@ -1109,7 +1693,9 @@ def add_target_encodings(key):
     oof = np.zeros(len(tr))
     folds = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
     for fit_idx, out_idx in folds.split(tr, y_tr):
-        oof[out_idx] = smoothed_rate(tr[key].iloc[fit_idx], y_tr[fit_idx], tr[key].iloc[out_idx])
+        oof[out_idx] = smoothed_rate(
+            tr[key].iloc[fit_idx], y_tr[fit_idx], tr[key].iloc[out_idx]
+        )
     name = key.replace("_id", "_rate")
     F_tr[name] = oof
     F_va[name] = smoothed_rate(tr[key], y_tr, va[key])
@@ -1121,8 +1707,12 @@ add_target_encodings("item_id")
 
 seen_items = set(tr["item_id"])
 seen_users = set(tr["user_id"])
-print(f"Test reviews whose game has training reviews:   {te['item_id'].isin(seen_items).mean():.1%}")
-print(f"Test reviews whose author has training reviews: {te['user_id'].isin(seen_users).mean():.1%}")
+print(
+    f"Test reviews whose game has training reviews:   {te['item_id'].isin(seen_items).mean():.1%}"
+)
+print(
+    f"Test reviews whose author has training reviews: {te['user_id'].isin(seen_users).mean():.1%}"
+)
 print(
     f"Spread of item_rate (std): train OOF {F_tr.item_rate.std():.3f}, test {F_te.item_rate.std():.3f}; "
     f"user_rate: train OOF {F_tr.user_rate.std():.3f}, test {F_te.user_rate.std():.3f}"
@@ -1152,10 +1742,16 @@ T_te = tfidf.transform(te["review"])
 DUP = {"Early Access"}
 genre_counts = pd.Series([g for gs in tr["genres"] for g in gs]).value_counts()
 keep_genres = set(genre_counts[genre_counts >= 200].index) - DUP
-top_tags = set(pd.Series([t for ts in tr["tags"] for t in ts if t not in DUP]).value_counts().head(30).index)
+top_tags = set(
+    pd.Series([t for ts in tr["tags"] for t in ts if t not in DUP])
+    .value_counts()
+    .head(30)
+    .index
+)
 cat_tr, cat_va, cat_te = [
     [
-        [f"genre: {g}" for g in gs if g in keep_genres] + [f"tag: {t}" for t in ts if t in top_tags]
+        [f"genre: {g}" for g in gs if g in keep_genres]
+        + [f"tag: {t}" for t in ts if t in top_tags]
         for gs, ts in zip(d["genres"], d["tags"])
     ]
     for d in (tr, va, te)
@@ -1173,18 +1769,24 @@ def design(num_cols, text=True, cats=False):
     """Stack the requested feature blocks for train/val/test."""
     blocks = {"tr": [], "va": [], "te": []}
     if text:
-        blocks["tr"].append(T_tr); blocks["va"].append(T_va); blocks["te"].append(T_te)
+        blocks["tr"].append(T_tr)
+        blocks["va"].append(T_va)
+        blocks["te"].append(T_te)
     if num_cols:
         sc = StandardScaler().fit(F_tr[num_cols])
         blocks["tr"].append(csr_matrix(sc.transform(F_tr[num_cols])))
         blocks["va"].append(csr_matrix(sc.transform(F_va[num_cols])))
         blocks["te"].append(csr_matrix(sc.transform(F_te[num_cols])))
     if cats:
-        blocks["tr"].append(C_tr); blocks["va"].append(C_va); blocks["te"].append(C_te)
+        blocks["tr"].append(C_tr)
+        blocks["va"].append(C_va)
+        blocks["te"].append(C_te)
     return [hstack(blocks[k]).tocsr() for k in ("tr", "va", "te")]
 
 
-print(f"TF-IDF features: {T_tr.shape[1]:,} | numeric: {len(NUM_COLS)} | genre/tag columns: {C_tr.shape[1]}")
+print(
+    f"TF-IDF features: {T_tr.shape[1]:,} | numeric: {len(NUM_COLS)} | genre/tag columns: {C_tr.shape[1]}"
+)
 ```
 
 ### 3.2.5 Train, tune and evaluate
@@ -1231,7 +1833,9 @@ variants = {
     "Text + all features (Model 2)": dict(num_cols=NUM_COLS, text=True, cats=True),
 }
 fits = {name: fit_lr(**kw) for name, kw in variants.items()}
-pd.DataFrame({k: {"best C": v["C"], "val ROC-AUC": v["val AUC"]} for k, v in fits.items()}).T
+pd.DataFrame(
+    {k: {"best C": v["C"], "val ROC-AUC": v["val AUC"]} for k, v in fits.items()}
+).T
 ```
 
 Model 2 is linear, so it can't express "playtime matters a lot between 0 and 2 hours and very little after that" except through the hand-made `under_1h` flag. As a nonlinear alternative we also try a **stacked gradient-boosted tree model** (Model 2b). It takes the numeric and genre/tag features plus one extra input: the text-only model's predicted log-odds. For training rows that prediction is computed **out-of-fold**, for the same reason as the target encodings.
@@ -1239,7 +1843,9 @@ Model 2 is linear, so it can't express "playtime matters a lot between 0 and 2 h
 ```{python}
 text_C = fits["Text only (TF-IDF)"]["C"]
 oof_text = np.zeros(len(tr))
-for fit_idx, out_idx in StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED).split(tr, y_tr):
+for fit_idx, out_idx in StratifiedKFold(
+    n_splits=5, shuffle=True, random_state=SEED
+).split(tr, y_tr):
     m = LogisticRegression(C=text_C, class_weight="balanced", max_iter=3000)
     m.fit(T_tr[fit_idx], y_tr[fit_idx])
     oof_text[out_idx] = m.decision_function(T_tr[out_idx])
@@ -1278,7 +1884,9 @@ fits["Stacked GBM (Model 2b)"] = {
     "p_va": gbm.predict_proba(S_va)[:, 1],
     "p_te": gbm.predict_proba(S_te)[:, 1],
 }
-print(f"Model 2b: learning_rate={params[0]}, max_leaf_nodes={params[1]}, val ROC-AUC {auc_va:.4f}")
+print(
+    f"Model 2b: learning_rate={params[0]}, max_leaf_nodes={params[1]}, val ROC-AUC {auc_va:.4f}"
+)
 ```
 
 ### 3.2.6 Ablation: what does each block add?
@@ -1299,7 +1907,9 @@ def lexicon_counts(d):
 m1 = LogisticRegression().fit(lexicon_counts(tr), y_tr)
 
 rows = {"Always 'recommended'": evaluate(y_te, np.ones(len(y_te)))}
-rows["Model 1 (lexicon counts)"] = evaluate(y_te, m1.predict_proba(lexicon_counts(te))[:, 1])
+rows["Model 1 (lexicon counts)"] = evaluate(
+    y_te, m1.predict_proba(lexicon_counts(te))[:, 1]
+)
 for name, f in fits.items():
     rows[name] = evaluate(y_te, f["p_te"])
 ablation = pd.DataFrame(rows).T
@@ -1326,7 +1936,9 @@ plt.show()
 ```{python}
 best_name = "Text + all features (Model 2)"
 for name in ["Text only (TF-IDF)", best_name]:
-    tn, fp, fn, tp = confusion_matrix(y_te, (fits[name]["p_te"] >= 0.5).astype(int)).ravel()
+    tn, fp, fn, tp = confusion_matrix(
+        y_te, (fits[name]["p_te"] >= 0.5).astype(int)
+    ).ravel()
     print(
         f"{name:32s} | caught {tn:4d} of {tn + fp} negative reviews ({tn / (tn + fp):.1%}) "
         f"| wrongly flagged {fn:4d} of {fn + tp} positive reviews ({fn / (fn + tp):.1%})"
@@ -1345,23 +1957,45 @@ segments = {
     "Has playtime record": te["playtime_hours"].notna().values,
     "No playtime record": te["playtime_hours"].isna().values,
     "Played < 1 hour": (te["playtime_hours"] < 1).values,
-    "Game seen in train (>= 5 reviews)": te["item_id"].map(tr["item_id"].value_counts()).fillna(0).ge(5).values,
-    "Game rare/unseen in train (< 5)": te["item_id"].map(tr["item_id"].value_counts()).fillna(0).lt(5).values,
+    "Game seen in train (>= 5 reviews)": te["item_id"]
+    .map(tr["item_id"].value_counts())
+    .fillna(0)
+    .ge(5)
+    .values,
+    "Game rare/unseen in train (< 5)": te["item_id"]
+    .map(tr["item_id"].value_counts())
+    .fillna(0)
+    .lt(5)
+    .values,
     "Short review (<= 3 words)": (te["n_words"] <= 3).values,
 }
 seg = pd.DataFrame(
     {
         name: {
             "reviews": int(m.sum()),
-            "positive rate": y_te[m].mean(),
-            "AUC text only": roc_auc_score(y_te[m], p_text[m]),
-            "AUC Model 2": roc_auc_score(y_te[m], p_m2[m]),
+            "positive rate": y_te[m].mean() if m.sum() > 0 else 0.0,
+            "AUC text only": (
+                roc_auc_score(y_te[m], p_text[m])
+                if len(np.unique(y_te[m])) > 1
+                else 0.0
+            ),
+            "AUC Model 2": (
+                roc_auc_score(y_te[m], p_m2[m]) if len(np.unique(y_te[m])) > 1 else 0.0
+            ),
         }
         for name, m in segments.items()
     }
 ).T
 seg["AUC gain"] = seg["AUC Model 2"] - seg["AUC text only"]
-seg.style.format({"reviews": "{:,.0f}", "positive rate": "{:.1%}", "AUC text only": "{:.3f}", "AUC Model 2": "{:.3f}", "AUC gain": "{:+.3f}"})
+seg.style.format(
+    {
+        "reviews": "{:,.0f}",
+        "positive rate": "{:.1%}",
+        "AUC text only": "{:.3f}",
+        "AUC Model 2": "{:.3f}",
+        "AUC gain": "{:+.3f}",
+    }
+)
 ```
 
 ### 3.2.8 What did the model learn?
@@ -1371,17 +2005,31 @@ Numeric features are standardised, so their coefficients are on a comparable sca
 ```{python}
 clf = fits[best_name]["clf"]
 n_text = T_tr.shape[1]
-coef = pd.Series(clf.coef_[0][n_text : n_text + len(NUM_COLS)], index=NUM_COLS).sort_values()
-cat_coef = pd.Series(clf.coef_[0][n_text + len(NUM_COLS) :], index=mlb.classes_).sort_values()
+coef = pd.Series(
+    clf.coef_[0][n_text : n_text + len(NUM_COLS)], index=NUM_COLS
+).sort_values()
+cat_coef = pd.Series(
+    clf.coef_[0][n_text + len(NUM_COLS) :], index=mlb.classes_
+).sort_values()
 
 fig, axes = plt.subplots(1, 2, figsize=(12, 6), gridspec_kw={"width_ratios": [1, 1]})
-axes[0].barh(coef.index, coef.values, color=[POS if c > 0 else NEG for c in coef.values], height=0.65)
+axes[0].barh(
+    coef.index,
+    coef.values,
+    color=[POS if c > 0 else NEG for c in coef.values],
+    height=0.65,
+)
 axes[0].axvline(0, color=NEUTRAL, lw=0.8)
 axes[0].set_xlabel("Coefficient (log-odds per 1 std. dev.)")
 axes[0].set_title("Numeric features")
 
 cat_show = pd.concat([cat_coef.head(8), cat_coef.tail(8)])
-axes[1].barh(cat_show.index, cat_show.values, color=[POS if c > 0 else NEG for c in cat_show.values], height=0.65)
+axes[1].barh(
+    cat_show.index,
+    cat_show.values,
+    color=[POS if c > 0 else NEG for c in cat_show.values],
+    height=0.65,
+)
 axes[1].axvline(0, color=NEUTRAL, lw=0.8)
 axes[1].set_xlabel("Coefficient (log-odds, genre/tag present)")
 axes[1].set_title("Genres & tags: 8 most negative / positive")
@@ -1415,64 +2063,7 @@ pd.DataFrame(
 
 **Disadvantages:** it depends on joins with coverage gaps (25% of reviews have no playtime record, 9% no metadata). The target encodings need careful out-of-fold handling to avoid leakage. Cold-start users and games fall back to global rates. And playtime is a scrape-time snapshot that may postdate the review.
 
-**For Section 4:** does Model 2 close the gap to the transformer (Model 3), or even beat it? Context features help most on short, low-information reviews, which is also where a transformer has the least text to work with.
-
-## Model 3
-
-Model 2 asks whether knowing who wrote the review and which game it is about adds anything on top of the words. Model 3 asks the other question: does reading the words better help? We fine-tune a pretrained transformer (DistilBERT) on the review text alone, so it can use word order and negation, which TF-IDF only sees through bigrams. We then blend its output with Model 2 to test whether the two kinds of signal are complementary.
-
-### 3.3.1 Load the shared splits
-
-These are the same files as Models 1 and 2. Model 3 only uses `review` (input) and `label` (target), so none of the joins from Section 2.3.6 (playtime, library size, game metadata) affect it. That is deliberate: it keeps Model 3 a text-only model, so comparing it with TF-IDF is like for like.
-
-```{python}
-#| eval: false
-import numpy as np
-import pandas as pd
-import torch
-from torch import nn
-from datasets import Dataset
-from transformers import (
-    AutoTokenizer,
-    AutoModelForSequenceClassification,
-    DataCollatorWithPadding,
-    Trainer,
-    TrainingArguments,
-    set_seed,
-)
-
-SEED = 42
-set_seed(SEED)
-MODEL_NAME = "distilbert-base-uncased"
-MAX_LEN = 256            # only ~3.5% of reviews are longer (Section 2.3.7)
-
-train = pd.read_csv("data/processed/train.csv")
-val   = pd.read_csv("data/processed/val.csv")
-test  = pd.read_csv("data/processed/test.csv")
-for d in (train, val, test):
-    d["review"] = d["review"].astype(str)      # protects against empty/NaN text
-```
-
-### 3.3.2 The task as a machine-learning problem
-
-| | |
-|---|---|
-| **Input** | The review text, split into WordPiece tokens and cut at 256 tokens |
-| **Output** | P(recommended), a number between 0 and 1. A threshold turns it into a 0/1 prediction |
-| **What is optimised** | Class-weighted cross-entropy on the training set |
-| **Model selection** | Epoch with the best validation ROC-AUC. Decision threshold with the best validation macro-F1 |
-| **Metrics** | ROC-AUC, macro-F1, balanced accuracy, confusion matrix (Section 1.1) |
-
-Why a transformer: Section 2.3.4 showed that negation flips meaning ("worth" is positive, "not worth" is one of the strongest negative signals). A bag-of-words model has to learn each bigram separately. A pretrained transformer has already seen a lot of English, so it only has to learn which patterns mean "recommend" and which do not.
-
-What we leave out on purpose:
-
-- **Playtime, library size, game and user rates.** They belong to Model 2. Leaving them out is what lets us ask whether a better text model can replace them, and later whether blending the two helps.
-- **helpful, funny and last_edited.** Same reason as Model 2: they are collected after the review is posted.
-
-### 3.3.3 Handling the class imbalance
-
-88.5% of reviews are positive. With plain cross-entropy, the cheapest way to lower the loss is to predict "recommended" almost every time, which is what Model 1 did (it found 18 of 674 negative reviews). We give each class a weight inversely proportional to its frequency:
+**For Section 4:** does Model 2 close the gap to the transformer (Model 3), or even beat it? Context features help most on short, low-information reviews, which is also where a transformer has the least text to work with. 88.5% of reviews are positive. With plain cross-entropy, the cheapest way to lower the loss is to predict "recommended" almost every time, which is what Model 1 did (it found 18 of 674 negative reviews). We give each class a weight inversely proportional to its frequency:
 
 $$w_c = \frac{N}{2\,N_c}$$
 
@@ -1484,12 +2075,16 @@ counts = train["label"].value_counts().sort_index().values
 weights = torch.tensor(len(train) / (2 * counts), dtype=torch.float)
 print("Class weights [neg, pos]:", weights.tolist())
 
+
 class WeightedTrainer(Trainer):
     """Normal Trainer, but the loss uses our class weights."""
+
     def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
         labels = inputs.pop("labels")
         outputs = model(**inputs)
-        loss = nn.CrossEntropyLoss(weight=weights.to(outputs.logits.device))(outputs.logits, labels)
+        loss = nn.CrossEntropyLoss(weight=weights.to(outputs.logits.device))(
+            outputs.logits, labels
+        )
         return (loss, outputs) if return_outputs else loss
 ```
 
@@ -1509,10 +2104,17 @@ DistilBERT is a smaller copy of BERT (6 layers, 768 hidden units, 12 attention h
 #| eval: false
 tok = AutoTokenizer.from_pretrained(MODEL_NAME)
 
+
 def to_ds(df):
-    ds = Dataset.from_pandas(df[["review", "label"]].rename(columns={"label": "labels"}))
-    return ds.map(lambda b: tok(b["review"], truncation=True, max_length=MAX_LEN),
-                  batched=True, remove_columns=["review"])
+    ds = Dataset.from_pandas(
+        df[["review", "label"]].rename(columns={"label": "labels"})
+    )
+    return ds.map(
+        lambda b: tok(b["review"], truncation=True, max_length=MAX_LEN),
+        batched=True,
+        remove_columns=["review"],
+    )
+
 
 ds_train, ds_val, ds_test = to_ds(train), to_ds(val), to_ds(test)
 model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, num_labels=2)
@@ -1539,9 +2141,18 @@ We train once, pick the best epoch on validation, then choose the decision thres
 #| eval: false
 from scipy.special import softmax
 from sklearn.metrics import roc_auc_score, f1_score, balanced_accuracy_score
+import os
+import torch
+from transformers import (
+    DataCollatorWithPadding,
+    TrainingArguments,
+    DistilBertForSequenceClassification,
+)
+
 
 def softmax_pos(logits):
     return softmax(logits, axis=1)[:, 1]
+
 
 def compute_metrics(eval_pred):
     logits, labels = eval_pred
@@ -1553,19 +2164,40 @@ def compute_metrics(eval_pred):
         "balanced_acc": balanced_accuracy_score(labels, preds),
     }
 
-args = TrainingArguments(
-    output_dir="distilbert_out", num_train_epochs=3,
-    per_device_train_batch_size=32, per_device_eval_batch_size=64,
-    learning_rate=2e-5, weight_decay=0.01, warmup_steps=400,
-    eval_strategy="epoch", save_strategy="epoch", save_total_limit=2,
-    load_best_model_at_end=True, metric_for_best_model="roc_auc",
-    fp16=torch.cuda.is_available(), seed=SEED, report_to="none")
 
-trainer = WeightedTrainer(model=model, args=args,
-                          train_dataset=ds_train, eval_dataset=ds_val,
-                          data_collator=DataCollatorWithPadding(tok),
-                          compute_metrics=compute_metrics)   # AUC, macro-F1, balanced acc at 0.5
-trainer.train()
+# If the model has already been trained, load it instead of training again.
+if os.path.exists("distilbert_best"):
+    model = DistilBertForSequenceClassification.from_pretrained("distilbert_best")
+else:
+    args = TrainingArguments(
+        output_dir="distilbert_out",
+        num_train_epochs=3,
+        per_device_train_batch_size=32,
+        per_device_eval_batch_size=64,
+        learning_rate=2e-5,
+        weight_decay=0.01,
+        warmup_steps=400,
+        eval_strategy="epoch",
+        save_strategy="epoch",
+        save_total_limit=2,
+        load_best_model_at_end=True,
+        metric_for_best_model="roc_auc",
+        fp16=torch.cuda.is_available(),
+        seed=SEED,
+        report_to="none",
+    )
+
+    trainer = WeightedTrainer(
+        model=model,
+        args=args,
+        train_dataset=ds_train,
+        eval_dataset=ds_val,
+        data_collator=DataCollatorWithPadding(tok),
+        compute_metrics=compute_metrics,
+    )  # AUC, macro-F1, balanced acc at 0.5
+    trainer.train()
+    trainer.save_model("distilbert_best")
+    tok.save_pretrained("distilbert_best")
 ```
 
 Training took about 7 minutes (4,380 steps, about 10 steps per second on an RTX 5070 Ti laptop GPU). Validation results after each epoch (threshold 0.5):
@@ -1582,9 +2214,12 @@ Validation AUC is almost flat after the first epoch, while validation loss keeps
 
 ```{python}
 #| eval: false
-val_probs = softmax_pos(trainer.predict(ds_val).predictions)     # P(recommended)
+val_probs = softmax_pos(trainer.predict(ds_val).predictions)  # P(recommended)
 thresholds = np.linspace(0.05, 0.95, 91)
-best_t = max(thresholds, key=lambda t: f1_score(val["label"], (val_probs >= t).astype(int), average="macro"))
+best_t = max(
+    thresholds,
+    key=lambda t: f1_score(val["label"], (val_probs >= t).astype(int), average="macro"),
+)
 test_probs = softmax_pos(trainer.predict(ds_test).predictions)
 test_pred = (test_probs >= best_t).astype(int)
 ```
@@ -1650,18 +2285,29 @@ p_te = {
     "TF-IDF text only": fits["Text only (TF-IDF)"]["p_te"],
 }
 
+
 def logit(p):
     p = np.clip(np.asarray(p, float), 1e-6, 1 - 1e-6)
     return np.log(p / (1 - p))
 
+
 z_va, z_te = {}, {}
 for name in p_va:
     a, b = logit(p_va[name]), logit(p_te[name])
-    z_va[name], z_te[name] = (a - a.mean()) / a.std(), (b - a.mean()) / a.std()   # validation stats only
+    z_va[name], z_te[name] = (a - a.mean()) / a.std(), (
+        b - a.mean()
+    ) / a.std()  # validation stats only
 
 for other in ["Model 2", "Model 2b", "TF-IDF text only"]:
     grid = np.linspace(0, 1, 21)
-    w = grid[np.argmax([roc_auc_score(y_va, g * z_va["DistilBERT"] + (1 - g) * z_va[other]) for g in grid])]
+    w = grid[
+        np.argmax(
+            [
+                roc_auc_score(y_va, g * z_va["DistilBERT"] + (1 - g) * z_va[other])
+                for g in grid
+            ]
+        )
+    ]
     z_va[f"DistilBERT + {other}"] = w * z_va["DistilBERT"] + (1 - w) * z_va[other]
     z_te[f"DistilBERT + {other}"] = w * z_te["DistilBERT"] + (1 - w) * z_te[other]
 ```
@@ -1766,3 +2412,41 @@ Implementation issues we hit: PyTorch needs a CUDA 12.8 build for a 50-series GP
 **Advantages:** it needs no hand-made text features, it reads negation and context, it is the best text-only model here, and it adds the most when combined with context.
 
 **Disadvantages:** it needs a GPU, it is hard to interpret, it only sees the first 256 tokens, and it cannot use non-text signals. We also trained it once, with one seed and no hyperparameter search, so our results do not show how much it varies between training runs.
+
+# Evaluation
+
+## 4.1 Results
+
+/* Put a comparison of the results from the best LR model with the transformer model */
+
+## 4.2 Discussion
+
+As we build up from the foundational models that simply analyzed the basic lexical semantics of a review, to incorporating nuances of how human write reviews in the usage of common bigname,  language used by the gaming community and context around what the game is (e.g genre, price tag etc) and most importantly, how long has the user played the games. By incorporating these factors into our logistical regressor models we were able to both improve our AUC and precision of the model significantly.
+
+/* Talk about the transformer model and how it compares to the logistic regression model */
+
+Because of the limited scope of the data most users in the dataset only reviewed a small number of games, which limited the effectiveness of the "user" features in the model.
+SEED = 42
+set_seed(SEED)
+MODEL_NAME = "distilbert-base-uncased"
+MAX_LEN = 256  # only ~3.5% of reviews are longer (Section 2.3.7)
+
+train = pd.read_csv("data/processed/train.csv")
+val = pd.read_csv("data/processed/val.csv")
+test = pd.read_csv("data/processed/test.csv")
+for d in (train, val, test):
+    d["review"] = d["review"].astype(str)  # protects against empty/NaN text
+```
+
+If we had access to more compute power we would have loved to also perform an analysis on the larger v2 dataset to further validate our findings and explore additional features.
+
+# Related Work & Future Work
+
+## 5.1 Related Work
+
+/* Discuss related work in the field of review analysis and sentiment analysis, including both traditional machine learning approaches and transformer-based models */
+
+## 5.2 Future Work
+
+Like some odf the models we have built in class there are a couple specific features that create the largest indicators for helping predict whether a user would recommend a specific item (in this case a game).  Its sensable, that the more a player plays a game, the more likely they would write a more accurate review.  Their review would also be more likely to be positive since if a game was rubbish, you wouldst have sunken nearly as much time into it One thing we would explore in the future is how the popularity of a game affects the likelihood of a positive (recommended) review. While it may seem intuitive that more popular games would be positive otherwise they wouldnt be popular, there are many overheaped games out in the wild and it would be interesting to see how this relationship holds up in practice.
+
