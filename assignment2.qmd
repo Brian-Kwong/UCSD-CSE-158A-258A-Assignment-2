@@ -1099,7 +1099,7 @@ results = {
 
 # Make a table of results
 results_df = pd.DataFrame(results, index=[0])
-print(results_df.to_string(index=False))
+display(results_df.style.hide(axis="index"))
 ```
 
 ## 3.1.2 Add length of review
