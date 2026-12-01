@@ -7,6 +7,7 @@ format:
     theme: Minty
     toc: true
     embed-resources: true
+    keep-ipynb: true
     code-tools: true
     code-fold: true
 editor: source
@@ -1416,3 +1417,352 @@ pd.DataFrame(
 
 **For Section 4:** does Model 2 close the gap to the transformer (Model 3), or even beat it? Context features help most on short, low-information reviews, which is also where a transformer has the least text to work with.
 
+## Model 3
+
+Model 2 asks whether knowing who wrote the review and which game it is about adds anything on top of the words. Model 3 asks the other question: does reading the words better help? We fine-tune a pretrained transformer (DistilBERT) on the review text alone, so it can use word order and negation, which TF-IDF only sees through bigrams. We then blend its output with Model 2 to test whether the two kinds of signal are complementary.
+
+### 3.3.1 Load the shared splits
+
+These are the same files as Models 1 and 2. Model 3 only uses `review` (input) and `label` (target), so none of the joins from Section 2.3.6 (playtime, library size, game metadata) affect it. That is deliberate: it keeps Model 3 a text-only model, so comparing it with TF-IDF is like for like.
+
+```{python}
+#| eval: false
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+from datasets import Dataset
+from transformers import (
+    AutoTokenizer,
+    AutoModelForSequenceClassification,
+    DataCollatorWithPadding,
+    Trainer,
+    TrainingArguments,
+    set_seed,
+)
+
+SEED = 42
+set_seed(SEED)
+MODEL_NAME = "distilbert-base-uncased"
+MAX_LEN = 256            # only ~3.5% of reviews are longer (Section 2.3.7)
+
+train = pd.read_csv("data/processed/train.csv")
+val   = pd.read_csv("data/processed/val.csv")
+test  = pd.read_csv("data/processed/test.csv")
+for d in (train, val, test):
+    d["review"] = d["review"].astype(str)      # protects against empty/NaN text
+```
+
+### 3.3.2 The task as a machine-learning problem
+
+| | |
+|---|---|
+| **Input** | The review text, split into WordPiece tokens and cut at 256 tokens |
+| **Output** | P(recommended), a number between 0 and 1. A threshold turns it into a 0/1 prediction |
+| **What is optimised** | Class-weighted cross-entropy on the training set |
+| **Model selection** | Epoch with the best validation ROC-AUC. Decision threshold with the best validation macro-F1 |
+| **Metrics** | ROC-AUC, macro-F1, balanced accuracy, confusion matrix (Section 1.1) |
+
+Why a transformer: Section 2.3.4 showed that negation flips meaning ("worth" is positive, "not worth" is one of the strongest negative signals). A bag-of-words model has to learn each bigram separately. A pretrained transformer has already seen a lot of English, so it only has to learn which patterns mean "recommend" and which do not.
+
+What we leave out on purpose:
+
+- **Playtime, library size, game and user rates.** They belong to Model 2. Leaving them out is what lets us ask whether a better text model can replace them, and later whether blending the two helps.
+- **helpful, funny and last_edited.** Same reason as Model 2: they are collected after the review is posted.
+
+### 3.3.3 Handling the class imbalance
+
+88.5% of reviews are positive. With plain cross-entropy, the cheapest way to lower the loss is to predict "recommended" almost every time, which is what Model 1 did (it found 18 of 674 negative reviews). We give each class a weight inversely proportional to its frequency:
+
+$$w_c = \frac{N}{2\,N_c}$$
+
+In the training set that is about 4.33 for "not recommended" and 0.565 for "recommended", so a missed negative review costs about 7.7 times as much. Standard `Trainer` does not take class weights, so we subclass it and replace only the loss:
+
+```{python}
+#| eval: false
+counts = train["label"].value_counts().sort_index().values
+weights = torch.tensor(len(train) / (2 * counts), dtype=torch.float)
+print("Class weights [neg, pos]:", weights.tolist())
+
+class WeightedTrainer(Trainer):
+    """Normal Trainer, but the loss uses our class weights."""
+    def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+        labels = inputs.pop("labels")
+        outputs = model(**inputs)
+        loss = nn.CrossEntropyLoss(weight=weights.to(outputs.logits.device))(outputs.logits, labels)
+        return (loss, outputs) if return_outputs else loss
+```
+
+```text
+Output: Class weights [neg, pos]: [4.334, 0.565]
+```
+
+Weighting pushes the predicted probabilities toward "not recommended", so 0.5 is not automatically the right cut-off. We choose the threshold on validation (Section 3.3.5).
+
+### 3.3.4 Tokenise and build the model
+
+The tokenizer splits each review into word pieces from a fixed vocabulary of about 30,000 pieces and adds `[CLS]` and `[SEP]`. We do not pad here. Padding happens per batch, so a batch of short reviews stays short, and since most reviews are short (Section 2.3.2) this is much faster than padding everything to 256.
+
+DistilBERT is a smaller copy of BERT (6 layers, 768 hidden units, 12 attention heads, about 66 million parameters) that keeps most of its language ability and trains quickly on a laptop GPU. `AutoModelForSequenceClassification` adds a small classification head on top of the `[CLS]` output. The head starts random, so the library prints a warning that its weights were newly initialised. That is expected.
+
+```{python}
+#| eval: false
+tok = AutoTokenizer.from_pretrained(MODEL_NAME)
+
+def to_ds(df):
+    ds = Dataset.from_pandas(df[["review", "label"]].rename(columns={"label": "labels"}))
+    return ds.map(lambda b: tok(b["review"], truncation=True, max_length=MAX_LEN),
+                  batched=True, remove_columns=["review"])
+
+ds_train, ds_val, ds_test = to_ds(train), to_ds(val), to_ds(test)
+model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, num_labels=2)
+```
+
+Training settings:
+
+| Setting | Value | Why |
+|---|---|---|
+| Learning rate | 2e-5 | Small, because we only nudge a model that already knows English. A big rate would wipe out what it learned |
+| Batch size | 32 | About 1,460 updates per epoch |
+| Epochs | 3 | 4,380 updates in total |
+| Warmup | 400 steps | The learning rate ramps up from 0 so the random head does not damage the pretrained layers early on |
+| Weight decay | 0.01 | Mild regularisation |
+| Precision | fp16 on GPU | Faster, less memory, almost no accuracy cost |
+| Best checkpoint | by validation ROC-AUC | The last epoch is not necessarily the best |
+| Seed | 42 | Repeatable up to GPU rounding |
+
+### 3.3.5 Train, tune and evaluate
+
+We train once, pick the best epoch on validation, then choose the decision threshold on validation and report the test set exactly once, as in Model 2.
+
+```{python}
+#| eval: false
+from scipy.special import softmax
+from sklearn.metrics import roc_auc_score, f1_score, balanced_accuracy_score
+
+def softmax_pos(logits):
+    return softmax(logits, axis=1)[:, 1]
+
+def compute_metrics(eval_pred):
+    logits, labels = eval_pred
+    probs = softmax_pos(logits)
+    preds = (probs >= 0.5).astype(int)
+    return {
+        "roc_auc": roc_auc_score(labels, probs),
+        "macro_f1": f1_score(labels, preds, average="macro"),
+        "balanced_acc": balanced_accuracy_score(labels, preds),
+    }
+
+args = TrainingArguments(
+    output_dir="distilbert_out", num_train_epochs=3,
+    per_device_train_batch_size=32, per_device_eval_batch_size=64,
+    learning_rate=2e-5, weight_decay=0.01, warmup_steps=400,
+    eval_strategy="epoch", save_strategy="epoch", save_total_limit=2,
+    load_best_model_at_end=True, metric_for_best_model="roc_auc",
+    fp16=torch.cuda.is_available(), seed=SEED, report_to="none")
+
+trainer = WeightedTrainer(model=model, args=args,
+                          train_dataset=ds_train, eval_dataset=ds_val,
+                          data_collator=DataCollatorWithPadding(tok),
+                          compute_metrics=compute_metrics)   # AUC, macro-F1, balanced acc at 0.5
+trainer.train()
+```
+
+Training took about 7 minutes (4,380 steps, about 10 steps per second on an RTX 5070 Ti laptop GPU). Validation results after each epoch (threshold 0.5):
+
+| Epoch | ROC-AUC | Macro-F1 | Balanced acc. | Validation loss |
+|---|---|---|---|---|
+| 1 | 0.9357 | 0.794 | 0.843 | 0.349 |
+| 2 | 0.9390 | 0.791 | 0.854 | 0.380 |
+| 3 | 0.9392 | 0.816 | 0.839 | 0.502 |
+
+Validation AUC is almost flat after the first epoch, while validation loss keeps rising and training loss keeps falling (from 0.53 to about 0.21). The ranking stays about the same, but the model becomes more and more confident, including when it is wrong. That is mild overfitting, and one or two epochs would have been enough.
+
+**Threshold.** We search thresholds from 0.05 to 0.95 on the validation set and keep the one with the best macro-F1.
+
+```{python}
+#| eval: false
+val_probs = softmax_pos(trainer.predict(ds_val).predictions)     # P(recommended)
+thresholds = np.linspace(0.05, 0.95, 91)
+best_t = max(thresholds, key=lambda t: f1_score(val["label"], (val_probs >= t).astype(int), average="macro"))
+test_probs = softmax_pos(trainer.predict(ds_test).predictions)
+test_pred = (test_probs >= best_t).astype(int)
+```
+
+```text
+Output: Best threshold on val (macro-F1): 0.15
+Test ROC-AUC      0.935
+Test macro-F1     0.815
+Test balanced acc 0.803
+Confusion matrix [[TN FP], [FN TP]]: [[433 241] [184 4982]]
+```
+
+The chosen threshold is low (0.15) because of the class weights and the overconfident probabilities.
+
+| | Predicted not rec. | Predicted rec. |
+|---|---|---|
+| **Actually not recommended** | 433 | 241 |
+| **Actually recommended** | 184 | 4,982 |
+
+The model finds 64% of the not-recommended reviews (precision 70%, F1 0.671 on that class) and 96% of the recommended ones (precision 95%). Accuracy is 0.927, but as Section 2.3.1 showed, accuracy alone is misleading here. Model 1 found 2.7% of the negatives.
+
+::: {#fig-distilbert-diagnostics layout-ncol=3}
+
+![Confusion matrix at threshold 0.15](confusion_matrix.png){#fig-cm}
+
+![ROC curve for Model 3](roc_curve.png){#fig-roc}
+
+![Predicted probability distribution](probability_histogram.png){#fig-hist}
+
+Diagnostic plots for fine-tuned DistilBERT on the test set at the validation-tuned threshold of 0.15.
+:::
+
+The probability histogram shows that almost every prediction is close to 0 or 1, and very few reviews fall between 0.2 and 0.8, so the threshold changes little. Macro-F1 stays between 0.81 and 0.82 for any threshold from 0.10 to 0.50, while the share of negatives caught moves from 61% to 73%. The threshold is a choice between the two kinds of mistake, not a tuning trick. We keep 0.15 because it was chosen on validation, and we do not re-pick it by looking at test.
+
+| Threshold | Not-rec. recall | Rec. recall | Macro-F1 | Balanced acc. |
+|---|---|---|---|---|
+| 0.10 | 0.613 | 0.969 | 0.811 | 0.791 |
+| **0.15** | **0.642** | **0.964** | **0.815** | **0.803** |
+| 0.25 | 0.671 | 0.958 | 0.816 | 0.815 |
+| 0.50 | 0.726 | 0.942 | 0.811 | 0.834 |
+
+### 3.3.6 How does Model 3 compare, and what does blending add?
+
+The table below puts every model on the same test set. Because the models output probabilities on different scales, each model's decision threshold is tuned on validation (macro-F1), so every model gets the same treatment. For the blends we convert each model's probability to log-odds, standardise with validation statistics, and combine
+
+$$z = w \cdot z_{\text{DistilBERT}} + (1 - w)\, z_{\text{other}}$$
+
+with the weight $w$ chosen on validation AUC. As a control we also blend DistilBERT with the text-only TF-IDF model. That tells us whether a gain comes from the extra information in the context model, or just from averaging two models.
+
+```{python}
+#| eval: false
+y_va = val["label"].values
+p_va = {
+    "DistilBERT": val_probs,
+    "Model 2": fits["Text + all features (Model 2)"]["p_va"],
+    "Model 2b": fits["Stacked GBM (Model 2b)"]["p_va"],
+    "TF-IDF text only": fits["Text only (TF-IDF)"]["p_va"],
+}
+p_te = {
+    "DistilBERT": test_probs,
+    "Model 2": fits["Text + all features (Model 2)"]["p_te"],
+    "Model 2b": fits["Stacked GBM (Model 2b)"]["p_te"],
+    "TF-IDF text only": fits["Text only (TF-IDF)"]["p_te"],
+}
+
+def logit(p):
+    p = np.clip(np.asarray(p, float), 1e-6, 1 - 1e-6)
+    return np.log(p / (1 - p))
+
+z_va, z_te = {}, {}
+for name in p_va:
+    a, b = logit(p_va[name]), logit(p_te[name])
+    z_va[name], z_te[name] = (a - a.mean()) / a.std(), (b - a.mean()) / a.std()   # validation stats only
+
+for other in ["Model 2", "Model 2b", "TF-IDF text only"]:
+    grid = np.linspace(0, 1, 21)
+    w = grid[np.argmax([roc_auc_score(y_va, g * z_va["DistilBERT"] + (1 - g) * z_va[other]) for g in grid])]
+    z_va[f"DistilBERT + {other}"] = w * z_va["DistilBERT"] + (1 - w) * z_va[other]
+    z_te[f"DistilBERT + {other}"] = w * z_te["DistilBERT"] + (1 - w) * z_te[other]
+```
+
+The standalone DistilBERT results use a cutoff of 0.15. The blend experiment used a different grid of candidate cutoffs and selected 0.14673 for DistilBERT. Both cutoffs were selected by maximizing validation macro-F1. This difference explains why test macro-F1 is 0.815 in the standalone results and 0.816 in the blend table. Models 2 and 2b were rebuilt without game metadata for the blend experiment.
+
+| Model | Test ROC-AUC | Macro-F1 | Balanced acc. | Not-rec. recall | Rec. recall |
+|---|---|---|---|---|---|
+| Always "recommended" | 0.500 | 0.469 | 0.500 | 0.000 | 1.000 |
+| Model 1 (lexicon counts) | 0.694 | 0.494 | 0.511 | 0.027 | 0.996 |
+| Text only (TF-IDF) | 0.920 | 0.785 | 0.796 | 0.648 | 0.943 |
+| **Model 3: DistilBERT** | 0.935 | 0.816 | 0.803 | 0.639 | 0.966 |
+| Model 2 | 0.940 | 0.815 | 0.832 | 0.717 | 0.947 |
+| Model 2b | 0.944 | 0.820 | 0.845 | 0.746 | 0.944 |
+| DistilBERT + TF-IDF (control, w = 0.50) | 0.941 | 0.820 | 0.839 | 0.731 | 0.947 |
+| DistilBERT + Model 2 (w = 0.35) | 0.953 | 0.846 | 0.838 | 0.706 | 0.969 |
+| **DistilBERT + Model 2b (w = 0.30)** | **0.954** | 0.841 | **0.853** | 0.749 | 0.957 |
+
+Differences of a few thousandths in AUC can be noise on a test set with only 674 negative reviews, so we ran a paired bootstrap on the test set (1,000 resamples of the same reviews for both models) and give the 95% interval for each AUC difference.
+
+| Comparison | AUC difference | 95% interval | Clearly different? |
+|---|---|---|---|
+| DistilBERT − TF-IDF text only | +0.015 | 0.006 to 0.023 | yes |
+| DistilBERT − Model 2 | −0.005 | −0.014 to 0.004 | no |
+| DistilBERT − Model 2b | −0.009 | −0.017 to −0.001 | yes (small) |
+| DistilBERT + Model 2 − DistilBERT | +0.019 | 0.013 to 0.025 | yes |
+| DistilBERT + Model 2 − Model 2 | +0.014 | 0.009 to 0.018 | yes |
+| DistilBERT + Model 2b − DistilBERT | +0.019 | 0.013 to 0.025 | yes |
+| DistilBERT + Model 2b − Model 2b | +0.010 | 0.008 to 0.013 | yes |
+
+![Test ROC curves comparing single models and log-odds blends.](blend_roc.png){#fig-blend-roc}
+
+What this shows:
+
+- **A transformer beats the word-counting text model.** DistilBERT is 0.015 AUC above TF-IDF, and the interval excludes 0.
+- **Text alone is about as good as the context model.** DistilBERT is not clearly different from Model 2 and slightly below Model 2b. Reading the words better recovers most, but not all, of what playtime and game and user rates provide.
+- **Blending beats both parents.** Every blend is above each of its two components, with intervals that exclude 0.
+- **The control suggests where the gain comes from.** Blending DistilBERT with TF-IDF reaches 0.941, while blending with a context model reaches 0.953 to 0.954. Averaging two text models helps a little. Most of the gain appears when the second model brings information the review text does not carry. We did not test this specific comparison with the bootstrap, so we say "suggests".
+- **Caveats.** Blend weights and thresholds were chosen on validation, so the validation AUCs (0.961 and 0.962) are higher than the test AUCs. The test numbers are the honest ones. The intervals cover test-set sampling only, not retraining DistilBERT with another seed.
+
+### 3.3.7 Where does DistilBERT help, and where does it struggle?
+
+The overall numbers hide weak spots, so we split the test set the same way as in 3.2.7 and add review length and language. These are DistilBERT's results at its validation-tuned threshold of 0.15.
+
+| Group | Reviews | Positive rate | AUC | Not-rec. recall | Rec. recall | Accuracy |
+|---|---|---|---|---|---|---|
+| All test reviews | 5,840 | 88.5% | 0.935 | 0.642 | 0.964 | 0.927 |
+| 1–3 words | 1,000 | 93.0% | 0.886 | 0.543 | 0.971 | 0.941 |
+| 4–10 words | 1,417 | 91.4% | 0.903 | 0.557 | 0.955 | 0.921 |
+| 11–50 words | 2,297 | 88.3% | 0.954 | 0.636 | 0.970 | 0.931 |
+| 51+ words | 1,126 | 81.1% | 0.943 | 0.732 | 0.958 | 0.916 |
+| Likely non-English | 140 | 88.6% | 0.670 | 0.188 | 1.000 | 0.907 |
+| Played < 1 hour | 294 | 62.6% | 0.916 | 0.655 | 0.946 | 0.837 |
+| Played 1–20 hours | 1,671 | 88.3% | 0.932 | 0.612 | 0.961 | 0.920 |
+| Played > 20 hours | 2,426 | 92.9% | 0.937 | 0.692 | 0.967 | 0.947 |
+
+- **Short reviews are hardest** (AUC 0.886 for 1–3 words, against 0.954 for 11–50 words). "good game" gives the model almost nothing to work with. This is also where context helped Model 2 the most (+0.045 AUC in 3.2.7), which fits the finding that blending helps.
+- **Non-English reviews are the weakest group** (AUC 0.670), consistent with DistilBERT being an English-only model. Only about 16 reviews in this group are negative.
+- **Low playtime is hard to classify** (accuracy 0.837), because only 63% of those reviews are positive. DistilBERT cannot see playtime, which is what Model 2 uses here.
+- Groups with fewer than about 100 reviews (for example reviews containing a URL, n = 23) are not interpreted.
+
+### 3.3.8 What did the model get wrong?
+
+At the chosen threshold there are 241 false positives (not recommended, predicted recommended) and 184 false negatives. We read the 15 most confident errors of each type, since those are the most informative.
+
+| Type of error (30 most confident errors) | False positives | False negatives | Total |
+|---|---|---|---|
+| Label noise: the text clearly contradicts the label | 5 | 10 | 15 |
+| Mixed or conditional opinion | 3 | 4 | 7 |
+| Sarcasm or irony | 4 | 0 | 4 |
+| Depends on information the model never sees | 2 | 0 | 2 |
+| Misspelling | 1 | 0 | 1 |
+| Humour read as negative | 0 | 1 | 1 |
+
+- **Label noise** is the largest group. *"This game is terrible. Would not recomend. I only played this for like an hour cos it was so bad"* is labelled "recommended", and a reviewer who writes that they *"actually really liked the game"* but gave a negative review only because it was short is labelled "not recommended". The model read the text correctly. This matches the 578 reviews in Section 2.2.1 whose exact text appears with both labels, and it suggests a ceiling on what any text-only model can reach.
+- **Sarcasm** fools the model because the words are positive: *"This used to be a fantastic hat simulator, now it is a fantastic queuing simulator of sadness."*
+- **Information the model never sees:** *"my playtime sums up this game."* Only Model 2 has playtime.
+- **A misspelling** can lose the meaning: *"orrible"* was given 99% probability of "recommended" because the tokenizer breaks it into unfamiliar pieces.
+- **Truncation:** two of the errors were reviews of 588 and 725 words, so the model only saw roughly the first 190 words. If the verdict comes at the end, it is lost.
+
+These 30 are the most confident errors, so they over-represent label noise. They are not the error mix overall.
+
+### 3.3.9 Takeaways
+
+- **A fine-tuned transformer beats the best text-only model.** Test ROC-AUC rises from 0.920 (TF-IDF) to 0.935, with a bootstrap interval that excludes zero, and macro-F1 rises from 0.785 to 0.816 at tuned thresholds. This is the clearest result for Model 3.
+- **Text alone does not replace context.** DistilBERT is about level with Model 2 (0.935 vs 0.940, not clearly different) and slightly below Model 2b (0.944). Playtime and game rates carry information that no amount of reading can recover.
+- **The two are complementary.** Blending DistilBERT with a context model gives the best AUC (0.953 to 0.954), above both parts. Blending with a second text model gives much less (0.941).
+- **The labels set a ceiling.** Many of the most confident errors are reviews whose text disagrees with their label.
+- **Weak spots:** very short reviews, non-English text, and low-playtime reviews.
+
+Comparing the modeling approaches we used:
+
+| Approach | Strengths | Weaknesses | Cost |
+|---|---|---|---|
+| Lexicon counts + logistic regression (Model 1) | Very simple, interpretable | Ignores word order and negation. Found almost no negative reviews | Seconds, CPU |
+| TF-IDF + context + logistic regression (Model 2) | Interpretable coefficients. Uses playtime and game rates | Needs joins with coverage gaps and careful out-of-fold target encoding | Seconds, CPU |
+| Stacked gradient boosting (Model 2b) | Captures non-linear effects such as playtime | Harder to interpret. Lower macro-F1 at 0.5 | Seconds to minutes, CPU |
+| Fine-tuned DistilBERT (Model 3) | Understands word order and negation. No hand-made text features | Needs a GPU. Black box. Overconfident probabilities. Truncates long reviews. Ignores playtime | About 7 minutes on a laptop GPU, plus setup |
+
+Implementation issues we hit: PyTorch needs a CUDA 12.8 build for a 50-series GPU, newer `transformers` versions removed `warmup_ratio` (we use `warmup_steps`), and class weights required a custom `Trainer` loss. We also found that the validation-tuned threshold (0.15) is far from the default 0.5, which is why all thresholds are tuned on validation.
+
+**Advantages:** it needs no hand-made text features, it reads negation and context, it is the best text-only model here, and it adds the most when combined with context.
+
+**Disadvantages:** it needs a GPU, it is hard to interpret, it only sees the first 256 tokens, and it cannot use non-text signals. We also trained it once, with one seed and no hyperparameter search, so our results do not show how much it varies between training runs.
