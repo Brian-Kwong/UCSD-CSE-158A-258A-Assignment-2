@@ -6,12 +6,15 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "implicit>=0.7.3",
+    "jupyter>=1.1.1",
+    "matplotlib>=3.11.2",
     "nltk>=3.10.4",
     "pandas>=3.1.2",
     "pygments>=2.21.0",
     "rapidfuzz>=3.14.6",
     "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
+    "spacy>=3.8.18",
     "stack-data>=0.6.3",
     "surprise>=0.1",
     "tqdm>=4.64.1",

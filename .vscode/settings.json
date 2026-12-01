@@ -1,14 +1,23 @@
 {
     "cSpell.words": [
+        "Auley's",
         "codz",
+        "colwidth",
         "cuda",
         "cupy",
+        "defaultdict",
         "htmlcov",
+        "nltk",
         "nosetests",
+        "numpy",
+        "pathlib",
         "proba",
         "pytest",
         "scipy",
+        "sklearn",
+        "stopwords",
         "tqdm",
-        "UCSD"
+        "UCSD",
+        "Vectorizer"
     ]
 }
