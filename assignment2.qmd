@@ -1,7 +1,8 @@
 ---
 title: "Steam Games Reviews' Classifications and Predictions"
 jupyter: python3
-author: ""
+author: "Brian Kwong, Chau Nguyen, Christian Fausto, Doanh Nguyen"
+date: today
 format: 
   html:
     theme: Minty
