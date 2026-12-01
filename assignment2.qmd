@@ -1,7 +1,7 @@
 ---
 title: Steam Games Reviews' Classifications and Predictions
 jupyter: python3
-author: "Brian Kwong, Chau Nguyen, Christian Fausto, Doanh Nguyen"
+author: Brian Kwong, Chau Nguyen, Christian Fausto, Doanh Nguyen
 date: today
 format:
   html:
@@ -2069,6 +2069,67 @@ $$w_c = \frac{N}{2\,N_c}$$
 
 In the training set that is about 4.33 for "not recommended" and 0.565 for "recommended", so a missed negative review costs about 7.7 times as much. Standard `Trainer` does not take class weights, so we subclass it and replace only the loss:
 
+## Model 3
+
+Model 2 asks whether knowing who wrote the review and which game it is about adds anything on top of the words. Model 3 asks the other question: does reading the words better help? We fine-tune a pretrained transformer (DistilBERT) on the review text alone, so it can use word order and negation, which TF-IDF only sees through bigrams. We then blend its output with Model 2 to test whether the two kinds of signal are complementary.
+
+### 3.3.1 Load the shared splits
+
+These are the same files as Models 1 and 2. Model 3 only uses `review` (input) and `label` (target), so none of the joins from Section 2.3.6 (playtime, library size, game metadata) affect it. That is deliberate: it keeps Model 3 a text-only model, so comparing it with TF-IDF is like for like.
+
+```{python}
+#| eval: false
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+from datasets import Dataset
+from transformers import (
+    AutoTokenizer,
+    AutoModelForSequenceClassification,
+    DataCollatorWithPadding,
+    Trainer,
+    TrainingArguments,
+    set_seed,
+)
+
+SEED = 42
+set_seed(SEED)
+MODEL_NAME = "distilbert-base-uncased"
+MAX_LEN = 256  # only ~3.5% of reviews are longer (Section 2.3.7)
+
+train = pd.read_csv("data/processed/train.csv")
+val = pd.read_csv("data/processed/val.csv")
+test = pd.read_csv("data/processed/test.csv")
+for d in (train, val, test):
+    d["review"] = d["review"].astype(str)  # protects against empty/NaN text
+```
+
+### 3.3.2 The task as a machine-learning problem
+
+| Aspect | Details |
+|---|---|
+| **Input** | The review text, split into WordPiece tokens and cut at 256 tokens |
+| **Output** | P(recommended), a number between 0 and 1. A threshold turns it into a 0/1 prediction |
+| **What is optimised** | Class-weighted cross-entropy on the training set |
+| **Model selection** | Epoch with the best validation ROC-AUC. Decision threshold with the best validation macro-F1 |
+| **Metrics** | ROC-AUC, macro-F1, balanced accuracy, confusion matrix (Section 1.1) |
+
+Why a transformer: Section 2.3.4 showed that negation flips meaning ("worth" is positive, "not worth" is one of the strongest negative signals). A bag-of-words model has to learn each bigram separately. A pretrained transformer has already seen a lot of English, so it only has to learn which patterns mean "recommend" and which do not.
+
+What we leave out on purpose:
+
+- **Playtime, library size, game and user rates.** They belong to Model 2. Leaving them out is what lets us ask whether a better text model can replace them, and later whether blending the two helps.
+- **helpful, funny and last_edited.** Same reason as Model 2: they are collected after the review is posted.
+
+### 3.3.3 Handling the class imbalance
+
+88.5% of reviews are positive. With plain cross-entropy, the cheapest way to lower the loss is to predict "recommended" almost every time, which is what Model 1 did (it found 18 of 674 negative reviews). We give each class a weight inversely proportional to its frequency:
+
+$$w_c = \frac{N}{2\,N_c}$$
+
+In the training set that is about 4.33 for "not recommended" and 0.565 for "recommended", so a missed negative review costs about 7.7 times as much. Standard `Trainer` does not take class weights, so we subclass it and replace only the loss:
+
 ```{python}
 #| eval: false
 counts = train["label"].value_counts().sort_index().values
@@ -2426,18 +2487,6 @@ As we build up from the foundational models that simply analyzed the basic lexic
 /* Talk about the transformer model and how it compares to the logistic regression model */
 
 Because of the limited scope of the data most users in the dataset only reviewed a small number of games, which limited the effectiveness of the "user" features in the model.
-SEED = 42
-set_seed(SEED)
-MODEL_NAME = "distilbert-base-uncased"
-MAX_LEN = 256  # only ~3.5% of reviews are longer (Section 2.3.7)
-
-train = pd.read_csv("data/processed/train.csv")
-val = pd.read_csv("data/processed/val.csv")
-test = pd.read_csv("data/processed/test.csv")
-for d in (train, val, test):
-    d["review"] = d["review"].astype(str)  # protects against empty/NaN text
-```
-
 If we had access to more compute power we would have loved to also perform an analysis on the larger v2 dataset to further validate our findings and explore additional features.
 
 # Related Work & Future Work
