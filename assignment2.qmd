@@ -63,7 +63,7 @@ The second model uses a similar approach but incorporates additional features su
 
 The third model leverages transformers to capture more complex patterns in the review text, potentially improving performance over the simpler regression models.
 
-# Part 2: Data, EDA and Preprocessing
+# Part 2 Data, EDA and Preprocessing
 
 We're predicting whether a Steam review **recommends** the game (1) or not (0). This notebook cleans the data, explores it, and saves one train/val/test split that all three models share.
 
@@ -971,7 +971,7 @@ test  = pd.read_csv("data/processed/test.csv")
 | Positive rate drops over time | Note as a limitation |
 | Few reviews over 256 tokens | `max_length=256` for BERT |
 
-# Part 3) Modeling:
+# Part 3 Modeling:
 
 ## 3.1: Base Model w/ Just Positive and Negative Word Counts
 
@@ -1156,7 +1156,7 @@ results_df = pd.DataFrame(results, index=[0])
 display(results_df.style.hide(axis="index"))
 ```
 
-## 3.1.2 Use Cosine Similarity to Group Similar Sounding Positive Words
+## 3.1.3 Use Cosine Similarity to Group Similar Sounding Positive Words
 
 In 3.1.1 we only used direct matches to count positive and negative words. In this section, we will use cosine similarity to pull in similar sounding positive words that may not be exact matches as people often may have typos or use different word forms, that match the positive or negative words in the dictionary.
 
@@ -1364,7 +1364,7 @@ display(results_df.style.hide(axis="index"))
 
 There was very slight improvement in the number of positive and negative words detected after processing, however what this demonstrates the importance of considering context in sentiment analysis. This is explored more in section 3.2.4
 
-## 3.2.4 Does NonEnglish reviews drag the Score down?
+## 3.1.4 Does NonEnglish reviews drag the Score down?
 
 Non-English reviews can indeed impact the accuracy of sentiment analysis models. Since most sentiment analysis tools are trained primarily on English data, they may struggle to correctly interpret the sentiment expressed in other languages. This can lead to misclassification of reviews, potentially lowering the overall performance of the model. Addressing this challenge may involve using multilingual sentiment analysis models or translating non-English reviews before analysis.
 
@@ -2293,7 +2293,7 @@ Test balanced acc 0.803
 Confusion matrix [[TN FP], [FN TP]]: [[433 241] [184 4982]]
 ```
 
-The chosen threshold is low (0.15) because of the class weights and the overconfident probabilities.
+The 0.15 cutoff maximized validation macro-F1.
 
 | | Predicted not rec. | Predicted rec. |
 |---|---|---|
@@ -2466,7 +2466,7 @@ Comparing the modeling approaches we used:
 | Lexicon counts + logistic regression (Model 1) | Very simple, interpretable | Ignores word order and negation. Found almost no negative reviews | Seconds, CPU |
 | TF-IDF + context + logistic regression (Model 2) | Interpretable coefficients. Uses playtime and game rates | Needs joins with coverage gaps and careful out-of-fold target encoding | Seconds, CPU |
 | Stacked gradient boosting (Model 2b) | Captures non-linear effects such as playtime | Harder to interpret. Lower macro-F1 at 0.5 | Seconds to minutes, CPU |
-| Fine-tuned DistilBERT (Model 3) | Understands word order and negation. No hand-made text features | Needs a GPU. Black box. Overconfident probabilities. Truncates long reviews. Ignores playtime | About 7 minutes on a laptop GPU, plus setup |
+| Fine-tuned DistilBERT (Model 3) | Understands word order and negation. No hand-made text features | Needs a GPU. Black box. Truncates long reviews. Ignores playtime | About 7 minutes on a laptop GPU, plus setup |
 
 Implementation issues we hit: PyTorch needs a CUDA 12.8 build for a 50-series GPU, newer `transformers` versions removed `warmup_ratio` (we use `warmup_steps`), and class weights required a custom `Trainer` loss. We also found that the validation-tuned threshold (0.15) is far from the default 0.5, which is why all thresholds are tuned on validation.
 
@@ -2474,7 +2474,7 @@ Implementation issues we hit: PyTorch needs a CUDA 12.8 build for a 50-series GP
 
 **Disadvantages:** it needs a GPU, it is hard to interpret, it only sees the first 256 tokens, and it cannot use non-text signals. We also trained it once, with one seed and no hyperparameter search, so our results do not show how much it varies between training runs.
 
-# Evaluation
+# Part 4 Evaluation
 
 ## 4.1 Results
 
@@ -2593,6 +2593,17 @@ Every step is clearly above zero:
 - the context beyond playtime (game and user rates, metadata, review features) adds another +0.012
 - the nonlinear Model 2b adds a small but real +0.005 on top of Model 2
 
+### Comparison at the default cutoff
+
+This earlier run uses a 0.50 cutoff for both models. The Model 2 counts here belong to that run. The current Model 2 discussion below uses the newer ablation results.
+
+| Model | Cutoff | Test ROC-AUC | Macro-F1 | Balanced acc. | F1 (not rec.) | Negative reviews caught | Positive reviews wrongly flagged |
+|---|---|---|---|---|---|---|---|
+| Model 2 (text + full context) | 0.50 | 0.939 | 0.797 | 0.858 | 0.652 | 540 of 674 (80.1%) | 442 of 5,166 (8.6%) |
+| Model 3 (DistilBERT, text only) | 0.50 | 0.935 | 0.811 | 0.834 | 0.669 | 489 of 674 (72.6%) | 298 of 5,166 (5.8%) |
+
+At this cutoff, Model 2 caught more negative reviews and had higher balanced accuracy. DistilBERT flagged fewer positive reviews and had higher macro-F1 and negative-class F1.
+
 ## 4.2 Discussion
 
 As we build up from the foundational models that simply analyzed the basic lexical semantics of a review, to incorporating nuances of how human write reviews in the usage of common bigname,  language used by the gaming community and context around what the game is (e.g genre, price tag etc) and most importantly, how long has the user played the games. By incorporating these factors into our logistical regressor models we were able to both improve our AUC and precision of the model significantly.
@@ -2614,18 +2625,37 @@ As we build up from the foundational models that simply analyzed the basic lexic
 - **Practical fragility.** Model 2 depends on joining three files. If Section 2 is run without `australian_users_items.json` and `steam_games.json`, every playtime and metadata column is silently left empty, and Model 2 loses most of what makes it different from a text model.
 - **Cost and interpretability.** It trains in seconds on a CPU, and every feature's effect can be read off a coefficient. That makes it the cheapest way to get transformer-level performance on this task, and a natural partner for a transformer in a blend.
 
-/* Talk about the transformer model and how it compares to the logistic regression model */
+**Model 3.** DistilBERT reached 0.935 test ROC-AUC using review text alone, up from 0.920 for TF-IDF (paired 95% interval for the gain, 0.006 to 0.023). The contrast between “worth” and “not worth” in Section 2.3.4 motivated testing a contextual model.
+
+- **Where it helps most.** AUC reached 0.954 on reviews of 11–50 words. On reviews of 1–3 words, DistilBERT reached 0.886, between TF-IDF (0.870) and Model 2 (0.915).
+- **Where it struggles.** AUC fell to 0.670 on the small group of likely non-English reviews. Accuracy was 0.837 on reviews from players with under an hour of playtime. Some confident errors involved reviews whose wording appeared to conflict with the recommendation flag.
+- **Blending text and context.** Blends with Models 2 and 2b reached 0.953 and 0.954 AUC, compared with 0.941 for the TF-IDF blend. The paired bootstrap intervals for gains over each component excluded zero. The comparison with the TF-IDF blend suggests that contextual features contribute to the gain.
+- **Cost and interpretability.** DistilBERT took about seven minutes to train on our laptop GPU and is harder to interpret than logistic regression. We trained with one seed, so we could not estimate run-to-run variation.
 
 Because of the limited scope of the data most users in the dataset only reviewed a small number of games, which limited the effectiveness of the "user" features in the model.
 If we had access to more compute power we would have loved to also perform an analysis on the larger v2 dataset to further validate our findings and explore additional features.
 
-# Related Work & Future Work
+# Part 5 Discussion of Related Work and Future Work
 
 ## 5.1 Related Work
 
-/* Discuss related work in the field of review analysis and sentiment analysis, including both traditional machine learning approaches and transformer-based models */
+Pang et al. (2002) used word features to classify movie-review sentiment, and Wang and Manning (2012) showed that bigrams make strong baselines. Our unigram and bigram TF-IDF model reached 0.920 test ROC-AUC on Steam reviews. We used the informative Dirichlet log-odds method from Monroe et al. (2008) in the EDA to identify words and phrases associated with each class.
+
+Fine-tuning DistilBERT (Sanh et al., 2019), a smaller version of BERT (Devlin et al., 2019), raised test ROC-AUC to 0.935. Our choices about learning rate and truncation relate to the fine-tuning questions studied by Sun et al. (2019). Prior recommendation work studied game bundles on Steam (Pathak et al., 2017) and sequential recommendation (Kang and McAuley, 2018). Our task predicts the recommendation flag attached to a written review.
+
+**References**
+
+- Pang, B., Lee, L., Vaithyanathan, S. (2002). Thumbs up? Sentiment classification using machine learning techniques. EMNLP.
+- Wang, S., Manning, C. (2012). Baselines and bigrams: simple, good sentiment and topic classification. ACL.
+- Monroe, B., Colaresi, M., Quinn, K. (2008). Fightin' words: lexical feature selection and evaluation for identifying the content of political conflict. Political Analysis.
+- Devlin, J., Chang, M., Lee, K., Toutanova, K. (2019). BERT: pre-training of deep bidirectional transformers for language understanding. NAACL.
+- Sanh, V., Debut, L., Chaumond, J., Wolf, T. (2019). DistilBERT, a distilled version of BERT: smaller, faster, cheaper and lighter. arXiv:1910.01108.
+- Sun, C., Qiu, X., Xu, Y., Huang, X. (2019). How to fine-tune BERT for text classification? CCL.
+- Pathak, A., Gupta, K., McAuley, J. (2017). Generating and personalizing bundle recommendations on Steam. SIGIR.
+- Kang, W., McAuley, J. (2018). Self-attentive sequential recommendation. ICDM.
 
 ## 5.2 Future Work
 
 Like some odf the models we have built in class there are a couple specific features that create the largest indicators for helping predict whether a user would recommend a specific item (in this case a game).  Its sensable, that the more a player plays a game, the more likely they would write a more accurate review.  Their review would also be more likely to be positive since if a game was rubbish, you wouldst have sunken nearly as much time into it One thing we would explore in the future is how the popularity of a game affects the likelihood of a positive (recommended) review. While it may seem intuitive that more popular games would be positive otherwise they wouldnt be popular, there are many overheaped games out in the wild and it would be interesting to see how this relationship holds up in practice.
 
+For Model 3, we would test XLM-RoBERTa on likely non-English reviews and retain both ends of long reviews within the 256-token budget. Repeating training across seeds and comparing with BERT-base would help assess how sensitive the results are to training choices and model size. We could also feed out-of-fold DistilBERT scores into the gradient-boosted context model. A time-based split would test generalization to later reviews.\
