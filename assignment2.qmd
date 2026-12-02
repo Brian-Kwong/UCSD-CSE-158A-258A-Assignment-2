@@ -2053,11 +2053,11 @@ pd.DataFrame(
 
 ### 3.2.9 Takeaways
 
-- **Context adds real signal on top of the words.** Test ROC-AUC goes from 0.920 (text only) to 0.939, macro-F1 from 0.751 to 0.797, and F1 on the "not recommended" class from 0.581 to 0.652. Most of the gain is precision. Positive reviews wrongly flagged as negative drop from 626 to 442 (12.1% → 8.6%), while slightly more negatives are caught (78.9% → 80.1%).
-- **Playtime alone gives about a third of the gain** (AUC 0.920 → 0.927). The largest coefficients are `log_playtime` and `item_rate`, then `is_free` and `user_rate`. `under_1h` and `year` are the strongest negatives, matching the EDA in Sections 2.3.5–2.3.6.
+- **Context adds real signal on top of the words.** Test ROC-AUC goes from 0.920 (text only) to 0.939, macro-F1 from 0.752 to 0.800, and F1 on the "not recommended" class from 0.582 to 0.657. Most of the gain is precision. Positive reviews wrongly flagged as negative drop from 622 to 435 (12.0% → 8.4%), while slightly more negatives are caught (78.9% → 80.6%).
+- **Playtime alone gives about a third of the gain** (AUC 0.920 → 0.927). The largest coefficients are `log_playtime` and `item_rate`, then `user_rate` and `is_free`. `under_1h` and `year` are the strongest negatives, matching the EDA in Sections 2.3.5–2.3.6.
 - **Words are still the main signal.** Context features without any text reach an AUC of 0.83. That is far above Model 1's lexicon counts (0.69) but well below TF-IDF.
-- **The gain is largest on short reviews** (+0.045 AUC on reviews of 3 words or fewer). "good game" says little, so knowing the game and the reviewer's playtime matters more there.
-- **Nonlinear stacking (Model 2b)** has the best AUC (0.944) and balanced accuracy (0.870). At the 0.5 threshold it flags more reviews as negative, so its macro-F1 is lower (0.761). We keep the logistic regression as Model 2: it is simpler, its coefficients are directly interpretable, and it is best on macro-F1. Model 2b shows how much headroom nonlinear effects leave.
+- **The gain is largest on short reviews** (+0.046 AUC on reviews of 3 words or fewer). "good game" says little, so knowing the game and the reviewer's playtime matters more there.
+- **Nonlinear stacking (Model 2b)** has the best AUC (0.944) and balanced accuracy (0.867). At the 0.5 threshold it flags more reviews as negative, so its macro-F1 is lower (0.765). We keep the logistic regression as Model 2: it is simpler, its coefficients are directly interpretable, and it is best on macro-F1. Model 2b shows how much headroom nonlinear effects leave.
 
 **Advantages:** cheap (trains in seconds on a CPU), interpretable, and uses signal a pure text model can never see.
 
@@ -2478,11 +2478,141 @@ Implementation issues we hit: PyTorch needs a CUDA 12.8 build for a 50-series GP
 
 ## 4.1 Results
 
-/* Put a comparison of the results from the best LR model with the transformer model */
+All models are scored on the same 5,840 test reviews, 674 of them "not recommended". Section 3.2 scored the logistic regressions at a fixed 0.5 threshold, while Model 3 tuned its threshold on validation (3.3.5), so their threshold-based numbers can't be compared directly. Here every model follows Model 3's protocol: pick the threshold that maximises **validation** macro-F1, then score the test set once. ROC-AUC doesn't depend on the threshold, so it matches Section 3.
+
+```{python}
+# Same protocol as Model 3 (3.3.5): pick the threshold that maximises validation
+# macro-F1, then score the test set once. This makes the models directly comparable.
+THRESHOLDS = np.round(np.arange(0.01, 1.0, 0.01), 2)
+
+
+def tuned_test_metrics(p_va, p_te):
+    t = THRESHOLDS[np.argmax([f1_score(y_va, (p_va >= t).astype(int), average="macro") for t in THRESHOLDS])]
+    pred = (p_te >= t).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_te, pred).ravel()
+    return {
+        "Threshold": t,
+        "ROC-AUC": roc_auc_score(y_te, p_te) if np.ptp(p_te) > 0 else 0.5,
+        "Macro F1": f1_score(y_te, pred, average="macro"),
+        "Balanced acc.": balanced_accuracy_score(y_te, pred),
+        "Not-rec. recall": tn / (tn + fp),
+        "Rec. recall": tp / (tp + fn),
+    }
+
+
+results = {
+    "Always 'recommended'": tuned_test_metrics(np.ones(len(y_va)), np.ones(len(y_te))),
+    "Model 1 (lexicon counts)": tuned_test_metrics(
+        m1.predict_proba(lexicon_counts(va))[:, 1], m1.predict_proba(lexicon_counts(te))[:, 1]
+    ),
+}
+for name, label in [
+    ("Text only (TF-IDF)", "Text only (TF-IDF LR)"),
+    ("Text + all features (Model 2)", "Model 2 (TF-IDF + context LR)"),
+    ("Stacked GBM (Model 2b)", "Model 2b (stacked GBM)"),
+]:
+    results[label] = tuned_test_metrics(fits[name]["p_va"], fits[name]["p_te"])
+
+# DistilBERT was trained on a GPU (3.3.5); its cells are not re-run here, so we copy
+# its test results at the validation-tuned threshold of 0.15.
+results["Model 3 (DistilBERT, from 3.3.5)"] = {
+    "Threshold": 0.15,
+    "ROC-AUC": 0.935,
+    "Macro F1": 0.815,
+    "Balanced acc.": 0.803,
+    "Not-rec. recall": 433 / 674,
+    "Rec. recall": 4982 / 5166,
+}
+final_results = pd.DataFrame(results).T
+final_results.loc["Always 'recommended'", "Threshold"] = np.nan  # no threshold involved
+final_results.style.format("{:.3f}").format("{:.2f}", subset=["Threshold"], na_rep="–")
+```
+
+- **The best logistic regression and the transformer are close to tied.** Model 2 has AUC 0.939 and macro-F1 0.811. DistilBERT has 0.935 and 0.815. Both catch about 65% of the negative reviews (65.0% vs 64.2%) while keeping about 96% of the positive ones. The paired bootstrap in 3.3.6 found the AUC difference between them not clearly different from zero (interval −0.014 to 0.004, on a version of Model 2 without game metadata).
+- **They get there from opposite directions.** DistilBERT reads the text better (+0.015 AUC over TF-IDF, 3.3.6). Model 2 keeps the simpler TF-IDF text features and adds information that isn't in the text at all (+0.019 AUC over TF-IDF, below).
+- **Model 2b is the best single model** (AUC 0.944, macro-F1 0.820). It catches 71.4% of negative reviews, the most of any single model.
+- **Combining them is best overall.** The DistilBERT + Model 2b blend reaches AUC 0.954 (3.3.6), above both of its parts. So the two kinds of signal are complementary.
+- **Cost differs a lot.** Model 2 trains in seconds on a CPU. DistilBERT took about 7 minutes on a laptop GPU, plus setup.
+- **Model 1 is far behind.** A tuned threshold lifts its macro-F1 from 0.493 to 0.609, but it still misses 63% of negative reviews.
+- **The threshold matters.** With the tuned threshold (0.29), Model 2's macro-F1 rises from 0.800 (at 0.5) to 0.811. That is a trade, not a free gain: it now catches 65.0% of negatives instead of 80.6%, in exchange for flagging far fewer positive reviews by mistake. Which threshold is right depends on which mistake is more costly.
+
+```{python}
+show = final_results.drop(index=["Always 'recommended'"])
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), sharey=True)
+for ax, metric in zip(axes, ["ROC-AUC", "Macro F1"]):
+    vals = show[metric]
+    colors = [POS if n.startswith("Model 2 (") else NEUTRAL for n in show.index]
+    ax.barh(show.index[::-1], vals[::-1], color=colors[::-1], height=0.6)
+    for i, v in enumerate(vals[::-1]):
+        ax.text(v + 0.003, i, f"{v:.3f}", va="center", fontsize=8)
+    ax.set_xlim(max(0, vals.min() - 0.08), min(1, vals.max() + 0.04))
+    ax.set_title(f"Test {metric} (validation-tuned thresholds)")
+    ax.grid(axis="y", visible=False)
+plt.tight_layout()
+plt.show()
+```
+
+Is Model 2's gain over text alone real, or noise from a test set with only 674 negative reviews? We use the same paired bootstrap as 3.3.6: 1,000 resamples of the test set, scoring both models on the same resampled reviews.
+
+```{python}
+# Paired bootstrap: resample the same test reviews for both models, 1,000 times,
+# and look at the spread of the AUC difference.
+rng = np.random.default_rng(SEED)
+p_text = fits["Text only (TF-IDF)"]["p_te"]
+p_m2 = fits["Text + all features (Model 2)"]["p_te"]
+p_m2b = fits["Stacked GBM (Model 2b)"]["p_te"]
+p_play = fits["Text + playtime"]["p_te"]
+pairs = {
+    "Text + playtime − text only": (p_play, p_text),
+    "Model 2 − text only": (p_m2, p_text),
+    "Model 2 − text + playtime": (p_m2, p_play),
+    "Model 2b − Model 2": (p_m2b, p_m2),
+}
+diffs = {k: [] for k in pairs}
+for _ in range(1000):
+    idx = rng.integers(0, len(y_te), len(y_te))
+    for k, (a, b) in pairs.items():
+        diffs[k].append(roc_auc_score(y_te[idx], a[idx]) - roc_auc_score(y_te[idx], b[idx]))
+boot = pd.DataFrame(
+    {
+        k: {
+            "AUC difference": roc_auc_score(y_te, a) - roc_auc_score(y_te, b),
+            "95% low": np.percentile(diffs[k], 2.5),
+            "95% high": np.percentile(diffs[k], 97.5),
+        }
+        for k, (a, b) in pairs.items()
+    }
+).T
+boot["Clearly different?"] = np.where((boot["95% low"] > 0) | (boot["95% high"] < 0), "yes", "no")
+boot.style.format("{:+.3f}", subset=["AUC difference", "95% low", "95% high"])
+```
+
+Every step is clearly above zero:
+- playtime alone adds +0.007 AUC to the text model
+- the full context adds +0.019
+- the context beyond playtime (game and user rates, metadata, review features) adds another +0.012
+- the nonlinear Model 2b adds a small but real +0.005 on top of Model 2
 
 ## 4.2 Discussion
 
 As we build up from the foundational models that simply analyzed the basic lexical semantics of a review, to incorporating nuances of how human write reviews in the usage of common bigname,  language used by the gaming community and context around what the game is (e.g genre, price tag etc) and most importantly, how long has the user played the games. By incorporating these factors into our logistical regressor models we were able to both improve our AUC and precision of the model significantly.
+
+**Model 2.** Model 2 asked whether knowing who wrote a review and which game it is about adds anything beyond the words. It does. On the same text features it gains +0.019 AUC (95% interval 0.013 to 0.025). That is enough for a linear model with bag-of-words text to draw level with a fine-tuned transformer.
+
+- **Why it works: the signal isn't in the text.** The two largest coefficients are `log_playtime` and `item_rate`. A reviewer who quit after 40 minutes rarely says so, and "good game" reads the same for a well-loved game and a disappointing one. Neither signal can be recovered by reading the review more carefully. The blend results back this up: DistilBERT + Model 2 beats both parts, while blending DistilBERT with another text model helps much less.
+- **Where it helps most: short reviews** (+0.046 AUC for reviews of 1–3 words, against +0.019 overall). Those are exactly the reviews where any text model has the least to work with. It helps least among reviewers who played less than an hour (+0.002). Within that group playtime is low for everyone, so it no longer separates them.
+- **What helped less than expected.**
+  - User features: most authors wrote a single review (Section 2.3.5), so `user_rate` is usually just the global rate.
+  - Price, game age and most genres and tags have coefficients close to zero.
+  - So most of the gain comes from a handful of features (playtime, game rate, user rate, free-to-play), not from the metadata as a whole.
+- **What the gain looks like in practice.** At the default 0.5 threshold, the main effect is fewer false alarms: positive reviews flagged as negative drop from 622 to 435, while the share of negatives caught stays about the same (78.9% → 80.6%). A tuned threshold turns that extra precision into higher macro-F1 instead (4.1).
+- **Linear vs. nonlinear.** Model 2b adds +0.005 AUC by modelling nonlinear effects, for example playtime mattering a lot in the first hours and little after that. The gap is small. The hand-made `under_1h` flag appears to capture most of that nonlinearity, so we kept the interpretable logistic regression as Model 2.
+- **Validity caveats.**
+  - **Playtime timing:** playtime is a snapshot taken at scrape time, possibly long after the review was written. A model used at posting time would see less playtime, so our numbers may overstate the benefit.
+  - **Random split:** the split is random, not time-based. `item_rate` can therefore use reviews written after the test review, and the positive rate falls over time (Section 2.3.5). A time-based split would probably score lower.
+  - **Coverage and cold start:** 25% of reviews have no playtime record and 9% have no game metadata. Games without training reviews fall back to the global rate. Model 2 still gains +0.018 AUC on games with fewer than 5 training reviews, so it doesn't rely on `item_rate` alone.
+- **Practical fragility.** Model 2 depends on joining three files. If Section 2 is run without `australian_users_items.json` and `steam_games.json`, every playtime and metadata column is silently left empty, and Model 2 loses most of what makes it different from a text model.
+- **Cost and interpretability.** It trains in seconds on a CPU, and every feature's effect can be read off a coefficient. That makes it the cheapest way to get transformer-level performance on this task, and a natural partner for a transformer in a blend.
 
 /* Talk about the transformer model and how it compares to the logistic regression model */
 

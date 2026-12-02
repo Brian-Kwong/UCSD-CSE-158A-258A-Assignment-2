@@ -7,6 +7,7 @@
         "cuda",
         "cupy",
         "defaultdict",
+        "Fausto",
         "htmlcov",
         "huggingface",
         "keepdims",
